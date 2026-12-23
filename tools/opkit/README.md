@@ -107,6 +107,7 @@ On later turns the map page shows units at the goals of their orders, kept on th
 * An attack aimed at a square with no enemy in it, while one stands in the next square, is a note: such a fight starts alone. It is checked for turn 1 only, when every place is known.
 
 * The computer's formations attack only on the turns they have an attack order, defend from the turn after, and hold otherwise.
+* Observer teams of a unit of a corps, army or attached unit are platoons named `<holder>_fo_<unit>_<no>` inside the formation of the division or corps they serve, with the unit's own name in their text, as in the game's own operations. In a finished pack it is a note when the holder has no headquarters on the map, or when a battle group of the holder or its regiments does not name the holder.
 * In a finished pack: units on one place, units cut off from the map, arrivals or aircraft after the last turn, empty battle groups, orders that reach no unit, unknown squads and the player's formations with platoons under the computer are errors. Lone battle groups at the first contacts, many arrivals on the last three turns, aircraft all on one turn, formations with the same name, attacks on own ground or on the outer ring and turns without an end mark are notes.
 
 Positions are taken as given and moved only to the nearest free place. Battles start where battle groups of both sides are neighbours. The build says how many are at the start and how many are within one move.

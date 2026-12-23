@@ -1397,6 +1397,20 @@ def check_pack(path, squads=None):
     for a in acts:
         if a.get('uid') in pos and pos[a.get('uid')][0][3] >= 0 and is_hq(a):
             first[a.get('pool')] = min(first.get(a.get('pool'), 99), pos[a.get('uid')][1][0])
+    # observer teams of another unit (platoons named <holder>_fo_<unit>_<no>) sit in the formation of the division or corps they serve
+    teams = collections.Counter(a.get('pool') for a in acts if not is_group(a) and re.search(r'_fo_\w+_\d+$', a.name))
+    for h, n in sorted(teams.items()):
+        if h not in forms:
+            continue
+        if h not in hq_ok:
+            note(f'{h} holds {n} observer teams of other units but has no headquarters on the map, so no battle group can draw them; '
+                 'leave them in the artillery unit and let the regiments name it')
+            continue
+        deaf = [a.name for a in acts if is_group(a) and a.name in placed and (a.get('pool') == h or (a.get('pool') in forms and forms[a.get('pool')].get('parent') == h))
+                and h not in [a.get(k) for k in ('pool', 'pool2', 'pool3', 'pool4')]]
+        if deaf:
+            note(f'{h} holds {n} observer teams of other units, but {len(deaf)} battle groups of it and its regiments do not name it and cannot draw them: ' +
+                 ', '.join(deaf[:6]) + (' ...' if len(deaf) > 6 else ''))
     stray = collections.Counter()
     other, loose = [], []                       # the game's own operations have both, so they load; ours should not
     for a in acts:
