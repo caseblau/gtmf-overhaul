@@ -81,6 +81,32 @@ def seg_dist(p, a, b):
     return math.hypot(p[0] - a[0] - t * ax, p[1] - a[1] - t * ay)
 
 
+def dense(line, step):
+    """points along a line, at most step apart"""
+    out = []
+    for a, b in zip(line, line[1:]):
+        n = max(1, math.ceil(math.dist(a, b) / step))
+        out += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n)]
+    return out + [tuple(line[-1])] if line else out
+
+
+MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+
+
+def day_of(text):
+    """'18 August 1944', 'late August 1944 (22 or 29)', 'mid December 1944' or 1944-08-18 -> date; of two days the earlier"""
+    text = str(text)
+    m = re.search(r'(\d{4})-(\d\d)-(\d\d)', text)
+    if m:
+        return datetime.date(*map(int, m.groups()))
+    m = re.search(r'(?:(\d{1,2})\s+)?(' + '|'.join(MONTHS) + r')\s+(\d{4})(?:\s*\((\d{1,2})\b)?', text, re.I)
+    if not m:
+        return None
+    low = text.lower()
+    day = int(m.group(1) or m.group(4) or (5 if 'early' in low else 25 if 'late' in low else 15))
+    return datetime.date(int(m.group(3)), MONTHS.index(m.group(2).lower()) + 1, day)
+
+
 def line_dist(p, line):
     return min((seg_dist(p, a, b) for a, b in zip(line, line[1:])), default=1e9)
 
@@ -168,6 +194,18 @@ class Op:
                 box = lambda rings: (min(v[0] for v in rings[0]), min(v[1] for v in rings[0]), max(v[0] for v in rings[0]), max(v[1] for v in rings[0]))
                 self.land = {k: [(box(a), a) for a in raw.get(k, [])] for k in ('water', 'marsh', 'woods')}
                 self.land['building'] = raw.get('building', [])
+                break
+        # trenches with side and date, made by `trenches`: map.trenches, or trenches.json beside the operation or one folder up.
+        # Used are those recorded up to `before` days ahead of the start (evidence) and up to `after` days later (a hint only).
+        self.works = {'fit': [], 'later': []}
+        before, after = d['map'].get('trench_days', [60, 5])
+        for q in ([os.path.join(self.dir, d['map']['trenches'])] if d['map'].get('trenches') else
+                  [os.path.join(self.dir, 'trenches.json'), os.path.join(self.dir, '..', 'trenches.json')]):
+            if os.path.exists(q):
+                for w in json.load(open(q, encoding='utf-8')):
+                    days = (datetime.date.fromisoformat(w['date']) - self.start.date()).days
+                    if -before <= days <= after:
+                        self.works['fit' if days <= 0 else 'later'].append(dict(w, days=days, pts=dense(w['line'], 60)))
                 break
         self.by = {}
         for f in self.forms:
@@ -1537,6 +1575,8 @@ def check_op(op, g, jobs):
     out = []
     err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
     cap, unmarked, ground = int(op.d.get('max_shift', 700)), [], collections.defaultdict(list)
+    trench = {'fit': op.works['fit'] + [dict(w, pts=dense(w['line'], 60), days=0) for w in op.d.get('defences', [])], 'later': op.works['later']}
+    ahead, inside_ = collections.defaultdict(list), collections.defaultdict(list)
     for j in jobs:
         f = j['f']
         what = 'headquarters' if j['what'] == 'hq' else f'battle group {j["k"] + 1}'
@@ -1563,14 +1603,17 @@ def check_op(op, g, jobs):
             ground['armour more than 100 m inside thick woods'].append(who)
         if f.get('level') == 'artillery' and j['what'] == 'group' and op.on('woods', n['mx'], n['my']) > 100:
             ground['guns more than 100 m inside thick woods'].append(who)
-        own = [w['line'] for w in op.d.get('defences', []) if w.get('side') == f['side']]
-        if own and j['turn'] == 1 and j['what'] == 'group':
-            d, l = min((line_dist((n['mx'], n['my']), l), l) for l in own)
-            if d < 500:
-                q = min((p for a, b in zip(l, l[1:]) for p in (a, b)), key=lambda p: math.dist(p, (n['mx'], n['my'])))
-                gap = line_dist(q, op.front) - line_dist((n['mx'], n['my']), op.front)
-                if gap > 150:
-                    ground['in front of its own trench line'].append(f'{who}, {gap:.0f} m')
+        if j['turn'] == 1 and j['what'] == 'group':
+            me = (n['mx'], n['my'])
+            mine = line_dist(me, op.front)
+            for cls, works in trench.items():
+                near = [q for w in works if w['side'] == f['side'] for q in w['pts'] if math.dist(q, me) < 600]
+                if near:
+                    gap = min(line_dist(q, op.front) for q in near) - mine
+                    if gap > 150:
+                        ahead[cls].append(f'{who}, {gap:.0f} m')
+                if any(math.dist(q, me) < 80 for w in works if w['side'] != f['side'] for q in w['pts']):
+                    inside_[cls].append(who)
         if (j['f']['hq_evidence'] if j['what'] == 'hq' and 'hq_evidence' in f else
                 j['f']['groups'][j['k']].get('evidence') if j['what'] == 'group' else None) not in EVIDENCE:
             unmarked.append(f'{f["id"]} {what}')
@@ -1629,6 +1672,25 @@ def check_op(op, g, jobs):
         if any(crosses(*u, *v) for u in p for v in q) or any(seg_dist(c, *u) < 400 for u in p for c in at[y]['group']) or \
                 any(seg_dist(c, *u) < 400 for u in q for c in at[x]['group']):
             note(f'{x} and {y}: their battle groups are mixed, give each its own sector')
+    for cls, works in trench.items():
+        if not works:
+            continue
+        when = sorted({w['date'] for w in works if w.get('date')})
+        lead = ('' if cls == 'fit' else 'hint only, these trenches were recorded after the start and may not have been dug yet: ') + \
+            f'by the trenches recorded {", ".join(when) or "for the date"}, '
+        if ahead[cls]:
+            note(lead + f'{len(ahead[cls])} battle groups stand more than 150 m in front of the foremost trench of their own side within 600 m: ' + ', '.join(ahead[cls]))
+        if cls == 'later':       # a trench seen later may have changed hands since the start
+            continue
+        if inside_[cls]:
+            note(lead + f'{len(inside_[cls])} battle groups stand in a trench of the other side: ' + ', '.join(inside_[cls]))
+        for side, name in (('GER', 'German'), ('USSR', 'Soviet')):
+            pts = [q for w in works if w['side'] == side for q in w['pts'] if 0 <= q[0] < op.W and 0 <= q[1] < op.H]
+            wrong = [q for q in pts if op.side_at(*q) != side and line_dist(q, op.front) > 200]
+            if len(wrong) * 60 >= 1000:
+                sq = collections.Counter((int(q[0] // SQ) + 1, int((op.H - q[1]) // SQ) + 1) for q in wrong)
+                note(lead + f'{len(wrong) * 60 / 1000:.1f} of {len(pts) * 60 / 1000:.0f} km of {name} trench lie more than 200 m inside the other side\'s ground '
+                     'on the first turn: lost since they were recorded, or the front line or the side given to the trench is wrong there; most in squares ' + ', '.join(f'{c}/{r}' for (c, r), _ in sq.most_common(6)))
     for w in op.d.get('defences', []):
         nm = two(w.get('name', 'defences'))[0]
         day = datetime.date.fromisoformat(w['date']) if w.get('date') else None
@@ -1963,7 +2025,7 @@ def cmd_ground(a):
             rings = [[[round(float(v[0]), 1), round(float(v[1]), 1)] for v in r_] for r_ in rings if len(r_) > 3]
             if not rings:
                 continue
-            if any(abs(v[0]) <= 180 and abs(v[1]) <= 90 for v in rings[0]):
+            if all(abs(v[0]) <= 180 and abs(v[1]) <= 90 for v in rings[0]):
                 raise OpError(f'{spec}: positions must be in the map\'s metres, not degrees')
             if kind == 'building':
                 xs, ys = [v[0] for v in rings[0]], [v[1] for v in rings[0]]
@@ -1973,6 +2035,55 @@ def cmd_ground(a):
     with open(a.file, 'w', encoding='utf-8') as fh:
         json.dump(out, fh)
     print(f'{a.file}: ' + ', '.join(f'{len(v)} {k}' for k, v in out.items()))
+
+
+def layer_rows(path, layer, fields):
+    """lines of a layer with the wanted fields of each"""
+    if path.lower().endswith('.gpkg'):
+        db = sqlite3.connect('file:' + os.path.abspath(path).replace('?', '%3f') + '?mode=ro&immutable=1', uri=True)
+        have = [r[0] for r in db.execute('select table_name from gpkg_contents')]
+        layer = layer or have[0]
+        if layer not in have:
+            raise OpError(f'{path} has no layer {layer}; there are: ' + ', '.join(have))
+        geom = db.execute('select column_name from gpkg_geometry_columns where table_name=?', (layer,)).fetchone()[0]
+        cols = [c for c in fields if c in [r[1] for r in db.execute(f'pragma table_info("{layer}")')]]
+        for row in db.execute(f'select "{geom}"' + ''.join(f', "{c}"' for c in cols) + f' from "{layer}"'):
+            if row[0]:
+                yield wkb(row[0]), dict(zip(cols, row[1:]))
+        return
+    for f in json.load(open(path, encoding='utf-8'))['features']:
+        t, c = f['geometry']['type'], f['geometry']['coordinates']
+        yield ([c] if t == 'LineString' else c if t == 'MultiLineString' else []), f['properties']
+
+
+def cmd_trenches(a):
+    """trench lines with side and date of record, in the map's metres; [SIDE@DATE=]FILE[:LAYER]"""
+    out, left = [], collections.Counter()
+    for s_ in a.layers:
+        m = re.match(r'(?:(GER|USSR)@(\d{4}-\d\d-\d\d)=)?(.+?\.(?:gpkg|geojson|json))(?::(.+))?$', s_, re.I)
+        if not m or not os.path.exists(m.group(3)):
+            raise OpError(f'{s_}: give [GER@1944-08-18=]FILE.gpkg:LAYER or FILE.geojson, and the file must exist')
+        seen = []
+        for lines, p in layer_rows(m.group(3), m.group(4), ('side', 'recorded', 'kind', 'certainty')):
+            side = m.group(1) or {'g': 'GER', 's': 'USSR', 'u': 'USSR', 'r': 'USSR'}.get(str(p.get('side') or '?')[0].lower())
+            day = m.group(2) or day_of(p.get('recorded'))
+            kind = str(p.get('kind') or 'trench').lower()
+            why = ('side not known' if not side or 'front line' in str(p.get('side')).lower() else 'no date' if not day else
+                   'not a fighting trench' if not ('trench' in kind or 'rifle pit' in kind) or 'communication' in kind or 'unread' in kind else
+                   'uncertain' if str(p.get('certainty')).lower() == 'low' else None)
+            if why:
+                left[why] += 1
+                continue
+            for l in lines:
+                seen.extend(l[:1])
+                if len(l) > 1:
+                    out.append(dict(side=side, date=str(day), line=thin(l, 5) if len(l) > 8 else [[round(v[0]), round(v[1])] for v in l]))
+        if seen and all(abs(v[0]) <= 180 and abs(v[1]) <= 90 for v in seen):
+            raise OpError(f'{s_}: positions must be in the map\'s metres, not degrees')
+    with open(a.file, 'w', encoding='utf-8') as fh:
+        json.dump(out, fh)
+    n = collections.Counter((w['date'], w['side']) for w in out)
+    print(f'{a.file}: ' + ', '.join(f'{d} {s_} {c}' for (d, s_), c in sorted(n.items())) + ('; left out: ' + ', '.join(f'{c} {k}' for k, c in left.items()) if left else ''))
 
 
 def cmd_lines(a):
@@ -2489,6 +2600,7 @@ def main():
     s.add_argument('--turns', type=int, required=True); s.add_argument('--chapter'); s.add_argument('--polygon')
     s = sub.add_parser('lines'); s.add_argument('file'); s.add_argument('layers', nargs='+')
     s = sub.add_parser('ground'); s.add_argument('file'); s.add_argument('layers', nargs='+')
+    s = sub.add_parser('trenches'); s.add_argument('file'); s.add_argument('layers', nargs='+')
     s = sub.add_parser('sheet'); s.add_argument('file'); s.add_argument('-o', '--out')
     s = sub.add_parser('fronts'); s.add_argument('file'); s.add_argument('files', nargs='+')
     s = sub.add_parser('view'); s.add_argument('file', nargs='+'); s.add_argument('-o', '--out')
