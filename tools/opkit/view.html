@@ -25,9 +25,11 @@ body.open{grid-template-columns:minmax(0,1fr) 350px}
 aside{display:none}body.open aside{display:block}
 body.full #which,body.full #title{display:none}
 button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #8a6d1f;outline-offset:2px}
+[hidden]{display:none!important}
 label{display:inline-flex;gap:5px;align-items:center;margin-right:12px;cursor:pointer}
 #map{position:relative;min-height:0;overflow:hidden;touch-action:none;cursor:grab;background:#e9e4d6}
 #map:active{cursor:grabbing}
+#tiles{position:absolute;inset:0;overflow:hidden;pointer-events:none;isolation:isolate}
 #map svg{position:absolute;inset:0;width:100%;height:100%;display:block;user-select:none}
 .zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
 .zoom button{width:38px;height:38px;padding:0;font-size:19px}
@@ -56,9 +58,9 @@ g.u{cursor:pointer}
 <div class="turn"><button id="prev" aria-label="Previous turn">◀</button><input id="turn" type="range" min="1" value="1" aria-label="Turn"><button id="next" aria-label="Next turn">▶</button><output id="clock"></output></div>
 <div class="tools"><button id="panel" aria-expanded="false">Units and texts</button><button id="full">Full window</button></div>
 </header>
-<div id="map"><svg id="svg" role="img" aria-label="Operation map"><g id="ground"></g><g id="over"></g></svg>
+<div id="map"><div id="tiles" aria-hidden="true"></div><svg id="svg" role="img" aria-label="Operation map"><g id="ground"></g><g id="over"></g></svg>
 <div class="zoom"><button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button><button id="fit" class="all">All</button></div>
-<details class="layers"><summary>Show on the map</summary><label><input type="checkbox" id="l_hq" checked>Headquarters</label><label><input type="checkbox" id="l_arrow" checked>Orders</label><label><input type="checkbox" id="l_name" checked>Names</label><label><input type="checkbox" id="l_line" checked>Roads and woods</label><label><input type="checkbox" id="l_node">Places</label><label><input type="checkbox" id="l_est">Mark estimates</label></details></div>
+<details class="layers"><summary>Show on the map</summary><label><input type="checkbox" id="l_hq" checked>Headquarters</label><label><input type="checkbox" id="l_arrow" checked>Orders</label><label><input type="checkbox" id="l_name" checked>Names</label><label id="t_map"><input type="checkbox" id="l_map" checked>Map as in the game</label><label id="t_line"><input type="checkbox" id="l_line" checked>Roads and woods</label><label><input type="checkbox" id="l_node">Places</label><label><input type="checkbox" id="l_est">Mark estimates</label></details></div>
 <aside id="side" aria-live="polite"></aside>
 <script id="data" type="application/json">/*DATA*/</script>
 <script>
@@ -87,12 +89,23 @@ function units(t){
   for(const u of out){u.x=Math.min(Math.max(u.x,150),D.W-150);u.y=Math.min(Math.max(u.y,150),D.H-150)}
   return out;
 }
+const game=()=>D.bg&&$('l_map').checked;
+// the operational map as picture tiles in map/<date>/<size>_<column>_<row>.webp; only the tiles in view are loaded, sharp enough for the zoom, over a small picture of the whole map
+const LV=[[1536,1],[3072,1],[6144,2],[12288,4]];let tl=null;
+function tiles(...a){const[box,dir,N,k,tx,ty,W,H,fail]=tl=a;if(box.dataset.dir!==dir){box.replaceChildren();box.dataset.dir=dir}if(!dir)return;
+const need=k*N*(devicePixelRatio||1)*.8,lv=Math.max(0,LV.findIndex(l=>l[0]>=need)+1||LV.length)-1,want=new Set;
+for(const l of new Set([0,lv])){const n=LV[l][1],t=N/n*k,c=(v,m)=>Math.min(n-1,Math.max(0,Math.floor(v/t)));for(let i=c(-tx);i<=c(W-tx);i++)for(let j=c(-ty);j<=c(H-ty);j++)want.add(l+'_'+i+'_'+j)}
+const have=new Map([...box.children].map(g=>[g.dataset.k,g]));
+for(const q of want)if(!have.has(q)){const g=new Image;g.alt='';g.draggable=false;g.dataset.k=q;g.style.cssText='position:absolute;max-width:none;z-index:'+q[0];g.onload=()=>tl[1]===dir&&tiles(...tl);g.onerror=()=>q==='0_0_0'?fail():g.remove();g.src='map/'+dir+'/'+q+'.webp';box.append(g);have.set(q,g)}
+const ready=[...want].every(q=>have.get(q).complete);
+for(const[q,g]of have){if(!want.has(q)&&(ready||+q[0]===lv)){g.remove();continue}const[l,i,j]=q.split('_').map(Number),t=N/LV[l][1]*k,x=Math.round(tx+i*t),y=Math.round(ty+j*t);g.style.left=x+'px';g.style.top=y+'px';g.style.width=Math.round(tx+(i+1)*t)-x+'px';g.style.height=Math.round(ty+(j+1)*t)-y+'px'}}
+function sheet(){const b=svg.getBoundingClientRect(),k=Math.min(b.width/v.w,b.height/v.h);if(k>0)tiles($('tiles'),game()?D.bg:'',D.W,k,(b.width-v.w*k)/2-v.x*k,(b.height-v.h*k)/2-v.y*k,b.width,b.height,()=>{$('l_map').checked=false;ground();sheet()})}
 function ground(){
-  const L=$('l_line').checked;let s=`<rect width="${D.W}" height="${D.H}" fill="#f7e6e0"/><path d="${(state(turn).ground||[D.ground]).map(r=>P(r)+'Z').join('')}" fill="#dee6f0" fill-rule="evenodd"/>`;
-  if(L)s+=(D.lines.woods||[]).map(l=>`<path d="${P(l)}Z" fill="#6f9a5a" fill-opacity=".3"/>`).join('');
+  const gm=game(),L=$('l_line').checked;$('t_map').hidden=!D.bg;$('t_line').hidden=gm;let s=gm?'':`<rect width="${D.W}" height="${D.H}" fill="#f7e6e0"/><path d="${(state(turn).ground||[D.ground]).map(r=>P(r)+'Z').join('')}" fill="#dee6f0" fill-rule="evenodd"/>`;
+  if(L&&!gm)s+=(D.lines.woods||[]).map(l=>`<path d="${P(l)}Z" fill="#6f9a5a" fill-opacity=".3"/>`).join('');
   let g='';for(let k=0;k<=D.W/1024;k++)g+=`M${k*1024} 0V${D.H}`;for(let k=0;k<=D.H/1024;k++)g+=`M0 ${k*1024}H${D.W}`;
-  s+=`<path d="${g}" stroke="#8a836f" stroke-opacity=".28" fill="none" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
-  const ln=(k,c,w,x='')=>{if(D.lines[k])s+=`<path d="${D.lines[k].map(P).join('')}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" vector-effect="non-scaling-stroke" ${x}/>`};
+  if(!gm)s+=`<path d="${g}" stroke="#8a836f" stroke-opacity=".28" fill="none" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+  const ln=(k,c,w,x='')=>{if(D.lines[k]&&!gm)s+=`<path d="${D.lines[k].map(P).join('')}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" vector-effect="non-scaling-stroke" ${x}/>`};
   ln('river','#6fa3d6',4);if(L){ln('road','#a37b3b',1.6);ln('rail','#444',2,'stroke-dasharray="7 3"')}
   if($('l_node').checked)s+=D.nodes.map(n=>`<circle cx="${n[0]}" cy="${Y(n[1])}" r="26" fill="#7d7664"/>`).join('');
   for(const w of D.defences)s+=`<path d="${P(w.line)}" fill="none" stroke="${COL[w.side]}" stroke-width="2.5" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>`;
@@ -146,7 +159,7 @@ function side(){
   const fill=()=>{const q=$('find').value.toLowerCase();$('rows').innerHTML=D.forms.filter(f=>(f.hq||f.groups.length)&&(f.name+f.short+f.up).toLowerCase().includes(q)).map(row).join('')};
   $('find').oninput=fill;fill();
 }
-function view(){svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);over()}
+function view(){svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);sheet();over()}
 function pick(id){sel=id;if(id)panel(true);over();side();$('side').scrollTop=0}
 function go(t){turn=Math.min(Math.max(t,1),D.turns);$('turn').value=turn;ground();$('clock').textContent=`Turn ${turn} of ${D.turns}: ${D.clocks[turn-1]}`;over();side()}
 function zoom(f,cx=v.x+v.w/2,cy=v.y+v.h/2){const w=Math.min(Math.max(v.w*f,1500),D.W*1.3);f=w/v.w;v={x:cx-(cx-v.x)*f,y:cy-(cy-v.y)*f,w,h:v.h*f};view()}
@@ -156,7 +169,7 @@ const M=$('map'),pts=new Map();let moved=0,last=0;
 M.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY>0?1.2:1/1.2,...at(e))},{passive:false});
 svg.addEventListener('pointerdown',e=>{pts.set(e.pointerId,[e.clientX,e.clientY]);moved=0;last=0;svg.setPointerCapture(e.pointerId)});
 svg.addEventListener('pointermove',e=>{const o=pts.get(e.pointerId);if(!o)return;const s=1/svg.getScreenCTM().a;
-  if(pts.size===1){const dx=e.clientX-o[0],dy=e.clientY-o[1];moved+=Math.hypot(dx,dy);v.x-=dx*s;v.y-=dy*s;svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`)}
+  if(pts.size===1){const dx=e.clientX-o[0],dy=e.clientY-o[1];moved+=Math.hypot(dx,dy);v.x-=dx*s;v.y-=dy*s;svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);sheet()}
   pts.set(e.pointerId,[e.clientX,e.clientY]);
   if(pts.size===2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(last)zoom(last/d,...at({clientX:(a[0]+b[0])/2,clientY:(a[1]+b[1])/2}));last=d;moved=99}});
 const up=e=>{if(!pts.delete(e.pointerId))return;last=0;if(moved<5&&e.type==='pointerup'){const t=document.elementsFromPoint(e.clientX,e.clientY).map(n=>n.closest&&n.closest('g.u')).find(Boolean);pick(t?t.dataset.id:null)}};
@@ -167,9 +180,9 @@ svg.addEventListener('pointerup',up);svg.addEventListener('pointercancel',up);
 $('side').addEventListener('click',e=>{const b=e.target.closest('.unit');if(b)pick(b.dataset.id)});
 $('in').onclick=()=>zoom(1/1.5);$('out').onclick=()=>zoom(1.5);$('fit').onclick=fit;
 $('prev').onclick=()=>go(turn-1);$('next').onclick=()=>go(turn+1);$('turn').oninput=e=>go(+e.target.value);
-for(const i of ['l_hq','l_arrow','l_name','l_est'])$(i).onchange=over;for(const i of ['l_line','l_node'])$(i).onchange=ground;
+for(const i of ['l_hq','l_arrow','l_name','l_est'])$(i).onchange=over;$('l_map').onchange=()=>{ground();sheet()};for(const i of ['l_line','l_node'])$(i).onchange=ground;
 addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape')pick(null)});
-new ResizeObserver(()=>over()).observe(M);
+new ResizeObserver(()=>{sheet();over()}).observe(M);
 function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=hov=null;turn=1;for(const b of $('which').children)b.setAttribute('aria-pressed',b.dataset.key===D.key);$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
 $('title').hidden=!($('which').hidden=ALL.length<2);
 $('which').innerHTML=ALL.map(b=>{const m=b.title.match(/^(.*?),\s*(\d.*)$/);return `<button data-key="${esc(b.key)}" title="${esc(b.camp||b.title)}"><b>${esc(m?m[1]:b.title)}</b>${m?esc(m[2]):''}</button>`}).join('');

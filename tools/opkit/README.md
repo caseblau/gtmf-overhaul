@@ -7,6 +7,7 @@ python3 opkit.py new       <folder> --id 08_08_Name --sw LAT,LON --squares 14,14
 python3 opkit.py lines     <operation.json> road=FILE[:LAYER[:FIELD=VALUE,VALUE]] river=... rail=... woods=...
 python3 opkit.py fronts    <operation.json> gains.json [lines.csv ...]   the front of every turn, written to fronts.json
 python3 opkit.py view      <operation.json> [more ...] [-o map.html]    a map page: zoom, step through the turns, click a unit
+                    with --background <folder>: the operational map behind the units (tiles from operational-map/map_tiles.py, published beside the page as map/<date>/)
 python3 opkit.py sheet     <operation.json>              every unit: place, evidence, recorded size, what it has in the game
 python3 opkit.py templates <packs folder> [text]        formations that can be cloned
 python3 opkit.py check     <operation.json | x.campack2> rules of the engine and of placement

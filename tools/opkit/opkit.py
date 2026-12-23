@@ -2216,6 +2216,11 @@ def contents(plats):
 
 def cmd_view(a):
     data = [battle(p) for p in a.file]
+    if a.background:                                # picture tiles of the operational map; they are published beside the page as map/<folder>/
+        with open(os.path.join(a.background, 'tiles.json'), encoding='utf-8') as fh:
+            of = json.load(fh)['of']
+        for d in data:
+            d['bg'] = next((v for k, v in of.items() if d['key'].startswith(k)), '')
     first = Op(a.file[0])
     page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'view.html'), encoding='utf-8').read()
     out = a.out or os.path.join(first.dir, f'{first.id}_map.html')
@@ -2678,7 +2683,7 @@ def main():
     s = sub.add_parser('trenches'); s.add_argument('file'); s.add_argument('layers', nargs='+')
     s = sub.add_parser('sheet'); s.add_argument('file'); s.add_argument('-o', '--out')
     s = sub.add_parser('fronts'); s.add_argument('file'); s.add_argument('files', nargs='+')
-    s = sub.add_parser('view'); s.add_argument('file', nargs='+'); s.add_argument('-o', '--out')
+    s = sub.add_parser('view'); s.add_argument('file', nargs='+'); s.add_argument('-o', '--out'); s.add_argument('--background', help='folder with tiles.json and the map tiles')
     s = sub.add_parser('templates'); s.add_argument('packs'); s.add_argument('text', nargs='?')
     s = sub.add_parser('check'); s.add_argument('file'); s.add_argument('--squads', help='list of the squads the mod has')
     s = sub.add_parser('preview'); s.add_argument('file'); s.add_argument('-o', '--out'); s.add_argument('--turn', type=int, default=1)
