@@ -1116,10 +1116,36 @@ LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_
 STAMP = re.compile(r'^\s*\d{1,2}[:.]\d{2}(\s*(h|ч\.?))?\s*,\s*\d{1,2}\.?\s+[^\s.,]+\s*(\d{4}\s*(г\.?)?)?\s*[.:]\s*')
 
 
+def drawn_sketches(op):
+    """sketches drawn by hand, ready-made: {"ready": true, "GER": {"1": [items], "4": [items]}, "USSR": {...}}, named by
+    "sketch": {"file": "..."} or found as drawn-briefings/<battle>/sketches.json two folders above the operation.
+    A found file counts only with "ready": true. Items, in the map's metres with y from the south edge:
+    {"line": [[x, y], ...], "col": "ff0000", "w": 1, "dash": false, "head": false}, {"area": [[x, y], ...], "col": "0000ff"},
+    {"text": [x, y], "en": "...", "ru": "...", "size": 1.0, "col": "292929"} with x, y the middle of the name."""
+    if not hasattr(op, '_drawn'):
+        named = op.d.get('sketch', {}).get('file')
+        if named:
+            path = [os.path.join(op.dir, named)]
+            if not os.path.exists(path[0]):
+                raise OpError(f'{op.id}: the sketch file {named} is not there')
+        else:
+            path = [os.path.join(op.dir, '..', '..', 'drawn-briefings', n, 'sketches.json') for n in (os.path.basename(op.dir), op.id)]
+        op._drawn = {}
+        for q in path:
+            if os.path.exists(q):
+                d = json.load(open(q, encoding='utf-8'))
+                if named or d.get('ready') is True:
+                    op._drawn = {sd: {int(t): v for t, v in d[sd].items()} for sd in ('GER', 'USSR') if d.get(sd)}
+                break
+    return op._drawn
+
+
 def sketch_turns(op, side):
     """the turns that get a new sketch: the first, and every turn on which the plan changes (an order to a new target).
     "sketch": {"turns": [1, 4, 9]} in the operation file names them by hand."""
     sk = op.d.get('sketch', {})
+    if drawn_sketches(op).get(side):
+        return sorted(t for t in drawn_sketches(op)[side] if 1 <= t <= op.turns)
     if sk.get('turns'):
         return sorted({1} | {int(t) for t in sk['turns'] if 1 <= int(t) <= op.turns})
     both = sk.get('both_plans', False)
@@ -1266,7 +1292,7 @@ class Script:
     def area(self, pts, col):
         return [self.i('brush', (4, col)), self.i('polygon', *[v for q in pts for v in self.pt(*q)])]
 
-    def label(self, say, key, name, x, y, size, anchor=0):
+    def label(self, say, key, name, x, y, size, anchor=0, col=0xff333333, fixed=False):
         """a name with its left end (anchor 0) or its middle (anchor 1) at x, y; text boxes count y from the north edge"""
         op, nm = self.op, two(name)
         say(key, nm)
@@ -1274,12 +1300,12 @@ class Script:
         w, h = (0.075 * len(nm[0]) + 0.03) * k / op.cols, 0.018 * k
         cx = x / op.W + (0 if anchor else w / 2)
         cx, cy = min(max(cx, w / 2), 1 - w / 2), min(max(1 - y / op.H, h), 1 - h)
-        for k in range(1, 9):                                      # names do not lie on each other
+        for k in range(1, 1 if fixed else 9):                      # names do not lie on each other; a hand-placed name stays
             if not any(abs(cx - bx) < (w + bw) / 2 and abs(cy - by) < h + bh for bx, by, bw, bh in self.boxes):
                 break
             cy = min(max(cy + (2 * h if k % 2 else -2 * h) * ((k + 1) // 2), h), 1 - h)
         self.boxes.append((cx, cy, w, h))
-        return [self.i('text_color', (4, 0xff333333)), self.i('text', (2, key), (0, cx - w / 2), (0, cy - h), (0, cx + w / 2), (0, cy + h), (0, size), (4, 0), (3, 3))]
+        return [self.i('text_color', (4, col)), self.i('text', (2, key), (0, cx - w / 2), (0, cy - h), (0, cx + w / 2), (0, cy + h), (0, size), (4, 0), (3, 3))]
 
     def place(self, f, t, follow):
         """where a formation stands on turn t: the middle of its groups, or the target of its last order before t"""
@@ -1299,6 +1325,19 @@ class Script:
         heights and boundaries. Of the other side only where its divisions stood at the start, unless "both_plans" is set."""
         op, out, texts = self.op, [], []
         self.boxes = []
+        ready = drawn_sketches(op).get(self.side, {}).get(t)
+        if ready is not None:                                      # drawn by hand: taken as it is, in its own order
+            rgb = lambda it, d: 0xff000000 | int(str(it.get('col', d)), 16)
+            for k, it in enumerate(ready):
+                if 'line' in it:
+                    out += self.stroke(it['line'], rgb(it, '000000'), width=0.003774 * float(it.get('w', 1)),
+                                       head=0.0264 if it.get('head') else 0.0, dash=bool(it.get('dash')))
+                elif 'area' in it:
+                    out += self.area(it['area'], rgb(it, '000000'))
+                elif 'text' in it:
+                    texts += self.label(say, f'opb_d{t:02d}_{k:03d}', [it['en'], it.get('ru') or it['en']], it['text'][0], it['text'][1],
+                                        float(it.get('size', 1.0)), anchor=1, col=rgb(it, '333333'), fixed=True)
+            return out + texts + [self.i('commit_lines'), self.i('commit_text'), self.i('ret')]
         C, BLACK = self.COL, 0xff000000
         nxt = min((u for u in self.shown if u > t), default=op.turns + 1)
         for line, s, off in ((l, s, o) for l in (op.front_on(t)['front'] if op.draw_front else []) for s, o in (('GER', -90), ('USSR', 90))):
@@ -1992,6 +2031,36 @@ def check_op(op, g, jobs):
         note(f'{len(far)} attacks aim at the outer ring of squares, where nothing can be fought over: ' + ', '.join(far[:6]) + (' ...' if len(far) > 6 else ''))
     own, long_way = [], []
     where = {f['id']: [tuple(b['at'][:2]) for b in f.get('groups', []) if isinstance(b.get('at'), (list, tuple))] for f in op.forms}
+    # sketches drawn by hand
+    for sd, by_turn in drawn_sketches(op).items():
+        if 1 not in by_turn:
+            err(f'drawn sketches of {sd}: turn 1 has none')
+        for t, items in sorted(by_turn.items()):
+            if not 1 <= t <= op.turns:
+                note(f'drawn sketch of {sd} for turn {t}: the operation has {op.turns} turns, it is left out')
+            bad = collections.Counter()
+            for it in items:
+                kind = [k for k in ('line', 'area', 'text') if k in it]
+                pts = [] if len(kind) != 1 else [it['text']] if kind[0] == 'text' else it[kind[0]]
+                ok = len(kind) == 1 and all(isinstance(q, (list, tuple)) and len(q) == 2 for q in pts)
+                if not ok:
+                    bad['is not one line, area or text with points [x, y]'] += 1
+                    continue
+                if kind[0] == 'text' and not str(it.get('en', '')).strip():
+                    bad['text without "en"'] += 1
+                if len(pts) < {'line': 2, 'area': 3, 'text': 1}[kind[0]]:
+                    bad[f'{kind[0]} with too few points'] += 1
+                if any(not (0 <= q[0] <= op.W and 0 <= q[1] <= op.H) for q in pts):
+                    bad['point outside the map'] += 1
+                try:
+                    int(str(it.get('col', '0')), 16)
+                except ValueError:
+                    bad['colour is not six hex digits'] += 1
+            for why, n in bad.items():
+                err(f'drawn sketch of {sd}, turn {t}: {n} item(s): {why}')
+            n_text = sum('text' in it for it in items)
+            if n_text > 56:
+                note(f'drawn sketch of {sd}, turn {t}: {n_text} names; the game\'s fullest sketch has 56')
     # boundaries between formations: nobody is ordered across his own
     def side_of(line, x, y):
         best = None
