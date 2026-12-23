@@ -423,9 +423,12 @@ class Graph:
             for j in sq:
                 self.nodes[j]['flags'] |= KINDS[p.get('kind', 'village')]
             if p.get('value'):
-                got = self.nearest(x, y, lambda n: not n['edge'])
-                n = self.nodes[got[1]]
-                n['kp'] = max(n['kp'], int(p['value']))
+                # the points go to the side that holds the place at the start, and two places never share one node
+                s = self.op.side_at(x, y)
+                got = self.nearest(x, y, lambda n: not n['edge'] and n['side'] == s and not n['kp'])
+                if not got or got[0] > SQ:
+                    got = self.nearest(x, y, lambda n: not n['edge'] and not n['kp'])
+                self.nodes[got[1]]['kp'] = int(p['value'])
 
     def _trace(self, line, kind):
         pts = []
