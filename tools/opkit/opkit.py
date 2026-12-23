@@ -11,12 +11,13 @@ r"""opkit - makes a Graviteam Tactics operation from one operation file (operati
   opkit.py view    <operation.json> [more ...] [-o map.html]    a map page: zoom, step through the turns, click a unit for its details
   opkit.py sheet   <operation.json> [-o units.html]  every unit with its place, evidence, recorded size and what the pack holds
   opkit.py build   <operation.json> [-o folder]   <id>_GER.campack2 and <id>_RUS.campack2, checked; writes nothing on an error
+  opkit.py campaigns <campaigns.json> [-o folder]   every campaign in a folder of its own, all battles built, with its map picture
   opkit.py selftest <packs folder>                reading and writing finished packs gives back the same bytes
 
 The format of operation.json is in README.md. `packs` there names the folder of finished .campack2 files that formations
 are cloned from. Nothing here writes into the game folder.
 """
-import argparse, collections, csv, datetime, glob, html, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
+import argparse, collections, concurrent.futures, contextlib, csv, datetime, glob, html, io, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gtpack as P
@@ -37,6 +38,7 @@ WEATHER = {'clear', 'cloudy', 'rain', 'fog'}       # as in the finished operatio
 MONTH = [None, ('January', 'января'), ('February', 'февраля'), ('March', 'марта'), ('April', 'апреля'), ('May', 'мая'),
          ('June', 'июня'), ('July', 'июля'), ('August', 'августа'), ('September', 'сентября'), ('October', 'октября'),
          ('November', 'ноября'), ('December', 'декабря')]
+MONTH_RU = [None, 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
 
 
 class OpError(Exception):
@@ -86,6 +88,44 @@ def crosses(a, b, c, d):
     return (o(a, b, c) > 0) != (o(a, b, d) > 0) and (o(c, d, a) > 0) != (o(c, d, b) > 0)
 
 
+# ================================================================ campaigns
+def read_campaigns(path):
+    """campaigns.json: {"texts": file with the campaign list} or {"campaigns": [...]}, and "picture", a finished campaign's .tga"""
+    d = json.load(open(path, encoding='utf-8'))
+    if 'texts' in d:
+        d['campaigns'] = json.load(open(os.path.join(os.path.dirname(path), d['texts']), encoding='utf-8'))['campaigns']
+    return d
+
+
+def campaign_of(oid, path):
+    if not os.path.exists(path):
+        return None
+    return next((c for c in read_campaigns(path)['campaigns'] if oid in c['operations']), None)
+
+
+def campaign_picture(src, lat, lon):
+    """the game's map of Europe (160 x 100, 32 bit) with the red spot moved. Scale read off its coast: Gibraltar, Skagen, Gdansk,
+    Istanbul, the mouth of the Don; good to about 50 km"""
+    b = bytearray(open(src, 'rb').read())
+    w, h = struct.unpack_from('<HH', b, 12)
+    if (w, h, b[16], b[2]) != (160, 100, 32, 2):
+        raise OpError(f'{src}: not a 160 x 100 picture with 32 bits')
+    down = b[17] & 0x20
+    x0 = 18.4 + (lon + 5.4) * 2.23
+    marks = [(36, 90), (41.1, 79), (47.2, 61), (54.4, 43.5), (57.7, 35.6), (70, 6)]
+    (a, p), (c, q) = next(((m, n) for m, n in zip(marks, marks[1:]) if lat <= n[0]), marks[-2:])
+    y0 = p + (lat - a) * (q - p) / (c - a)
+    for y in range(h):
+        for x in range(w):
+            o = 18 + ((y if down else h - 1 - y) * w + x) * 4
+            if b[o + 2] > b[o + 1] + 1:                       # the old spot; it lies on land
+                b[o:o + 4] = bytes((185, 185, 185, 255))
+            k = max(0.0, min(1.0, 5.2 - math.hypot(x - x0, y - y0)))
+            if k:
+                b[o:o + 4] = bytes(round(v * (1 - k) + n * k) for v, n in zip(b[o:o + 4], (0, 0, 255, 255)))
+    return bytes(b)
+
+
 # ================================================================ operation file
 class Op:
     """operation.json; all coordinates are metres from the south-west corner of the map, x east, y north"""
@@ -98,6 +138,13 @@ class Op:
                 raise OpError(f'the operation file has no "{k}"')
         self.id = d['id']
         self.sw = d['map'].get('sw')
+        near = os.path.join(self.dir, '..', 'campaigns.json')
+        self.campaign = campaign_of(self.id, near)
+        squads = d.get('squads') and os.path.join(self.dir, d['squads'])
+        if not squads and os.path.exists(near):
+            got = read_campaigns(near).get('squads')
+            squads = got and os.path.join(os.path.dirname(near), got)
+        self.squads = squad_names(squads)
         self._metres(d)
         self.cols, self.rows = d['map']['squares']
         if self.cols % 2 or self.rows % 2:
@@ -336,7 +383,11 @@ class Library:
     def squads(self):
         s = set()
         for name in self.files:
-            for n in P.walk(self.pack(name).root):
+            try:
+                root = self.pack(name).root
+            except (ValueError, struct.error):          # being written, or not an operation: matters only if a formation uses it
+                continue
+            for n in P.walk(root):
                 if n.name == 'pool':
                     s |= {r[0][1] for r in n.rows}
         return s
@@ -691,8 +742,10 @@ class Build:
         root.kid('plat_pos').rows = pos
         rows = []
         for i, n in enumerate(g.nodes):
-            ids = g.at[i] + [-1] * (32 - len(g.at[i]))
-            rows.append([cell(P.K_ARR, (n['x'], n['y'], len(g.at[i]), n['edge'])),
+            # as in the game's own operations: units come in from the map edge, but no way leads back out to it
+            go = [k for k in g.at[i] if n['edge'] or not g.nodes[g.links[k][0] + g.links[k][1] - i]['edge']]
+            ids = go + [-1] * (32 - len(go))
+            rows.append([cell(P.K_ARR, (n['x'], n['y'], len(go), n['edge'])),
                          cell(P.K_ARR, (SIDES[n['side']][0], 0, 0, n['flags'] | n['kp'] << 11)),
                          cell(P.K_ARR, (occupied.get(i, -1), -1, -1, -1)), cell(P.K_VEC, (n['dx'], 0, n['dy'])), cell(P.K_VEC, 0)]
                         + [cell(P.K_ARR, ids[k:k + 4]) for k in range(0, 32, 4)])
@@ -799,14 +852,24 @@ class Texts:
         for key, s in (('op_name', 'USSR'), ('op_name1', 'GER')):
             sub = two(d.get('forces', {}).get(s, ''))
             say(key, [f'{title[l]}\n\x06{date[l]}\n{chr(4 if s == "USSR" else 7)}{sub[l]}' for l in (0, 1)])
-        say('op_chap', [f'{two(d.get("chapter", op.d["chapter"]))[l]}\n\x06{MONTH[c.month][0] if not l else MONTH[c.month][1]} {c.year}\n\x06' +
-                        ('USSR - Germany', 'СССР - Германия')[l] for l in (0, 1)])
-        say('op_hist_bkgnd', ['', ''])
+        camp = op.campaign
+        name = two(camp['title'] if camp else d.get('chapter', op.d['chapter']))
+        name = [re.sub(r',?\s+%s,?\s+%d$' % (m, c.year), '', v, flags=re.I) for v, m in zip(name, (MONTH[c.month][0], r'\w+'))]
+        month = (f'{MONTH[c.month][0]}, {c.year}', f'{MONTH_RU[c.month]} {c.year} г.')
+        say('op_chap', [f'{name[l]}\n\x06{month[l]}\n\x06' + ('USSR - Germany', 'СССР - Германия')[l] for l in (0, 1)])
+        last = camp and op.id == camp['operations'][-1]
+        done = two(camp['historical_outcome']) if last and camp.get('historical_outcome') else None
+        say('op_hist_bkgnd', [['', done[l]] if done else [''] for l in (0, 1)])       # first page empty, as the game has it
         hand = d.get('briefings', {})
         full = {'GER': [[], []], 'USSR': [[], []]}
         for s in ('GER', 'USSR'):
             other = 'USSR' if s == 'GER' else 'GER'
             back = two(d.get('background', {}).get(s, title))
+            if camp and op.id == camp['operations'][0] and camp.get('introduction', {}).get(s):
+                back = two(camp['introduction'][s])             # the campaign opens with its introduction
+            for b in camp.get('between_battles', []) if camp else []:
+                if b['before'] == op.id:
+                    back = [f'{x}\n\n{y}' for x, y in zip(two(b['text']), back)]
             for l in (0, 1):
                 full[s][l].append(back[l])
                 for t in range(1, op.turns + 1):
@@ -982,12 +1045,16 @@ def read_script(b):
 
 
 # ================================================================ checks
-def check_pack(path):
+def check_pack(path, squads=None):
     """[(level, text)] for a finished pack: 'error' = the game crashes or a formation is unusable, 'note' = worth a look"""
+    if ('desc', 'loc_def') not in {(n, l) for n, _, l, _ in P.read_pack(path)}:
+        return [('error', 'this pack holds no operation (no desc entry)')]
     pk = Pack(path)
     out = []
     err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
     root = pk.root
+    if any(root.kid(k) is None for k in ('reserves', 'act_platoons', 'mg_nodes', 'mg_links', 'plat_pos', 'frames', 'ai_orders')):
+        return [('error', 'this pack has no operation map or no units on it')]
     forms = {f.name: f for f in pk.res.kids}
     acts = pk.act.kids
     names = {a.name: a for a in acts}
@@ -1005,7 +1072,7 @@ def check_pack(path):
             err(f'unit number {u} is used {n} times')
     for t in TOP:
         if t not in forms:
-            err(f'the headquarters reserve {t} is missing')
+            note(f'the headquarters reserve {t} is missing')
     for f in forms.values():
         if f.get('parent') and f.get('parent') not in forms:
             err(f'{f.name}: its parent {f.get("parent")} is not in the operation')
@@ -1019,10 +1086,15 @@ def check_pack(path):
         if frozenset(l[:2]) in seen:
             err(f'link {k} is there twice')
         seen.add(frozenset(l[:2]))
+    out_links = 0
     for i, n in enumerate(nodes):
         ids = [v for c in n[5:] for v in c if v >= 0]
-        if len(ids) != n[0][2] or any(i not in links[k][0][:2] for k in ids):
+        if len(ids) != n[0][2] or any(k >= len(links) or i not in links[k][0][:2] for k in ids):
             err(f'node {i}: its list of links is wrong')
+        elif not n[0][3]:
+            out_links += any(nodes[sum(links[k][0][:2]) - i][0][3] for k in ids)
+    if out_links:
+        note(f'{out_links} inner nodes have a way out to the map edge squares; in the game\'s own operations units only come in from there')
     if links and not any(l[0][3] == ROAD for l in links):
         note('no road links: neighbours cannot join a battle along a road')
     # positions
@@ -1062,15 +1134,16 @@ def check_pack(path):
     for a in acts:
         if a.get('uid') in pos and pos[a.get('uid')][0][3] >= 0 and is_hq(a):
             first[a.get('pool')] = min(first.get(a.get('pool'), 99), pos[a.get('uid')][1][0])
+    other, loose = [], []                       # the game's own operations have both, so they load; ours should not
     for a in acts:
         for k in ('pool', 'pool2', 'pool3', 'pool4'):
             if a.get(k) and a.get(k) not in forms:
                 err(f'{a.name}: draws from {a.get(k)}, which is not in the operation')
         f = forms.get(a.get('pool'))
         if f and a.get('ai') != f.get('ai') and f.name not in TOP:
-            err(f'{a.name}: has not the AI name of its formation, so orders do not reach it')
+            other.append(a.name)
         if a.get('side') == user and unfcc(a.get('ai')) != 'USER':
-            err(f'{a.name}: is on the player\'s side but not under the player')
+            loose.append(a.name)
         if is_group(a):
             rs = a.kid('slots').rows
             if not any(unfcc(r[1][1]) == 'COM' and r[0][1] for r in rs):
@@ -1097,6 +1170,9 @@ def check_pack(path):
             n = sum(count(r) for r in pool.rows) if pool else 0
             if n > a.get('max_squads'):
                 err(f'{a.name}: {n} squads, only {a.get("max_squads")} allowed')
+    for l, why in ((other, 'have not the AI name of their formation, so its orders do not reach them'), (loose, 'are on the player\'s side but under the computer')):
+        if l:
+            note(f'{len(l)} platoons {why}: ' + ', '.join(l[:4]) + (' ...' if len(l) > 4 else ''))
     # battles start between battle groups that are neighbours; one step away they meet on the first move
     nb = collections.defaultdict(set)
     for l, _ in links:
@@ -1108,8 +1184,9 @@ def check_pack(path):
     note(f'{len(touch)} battle groups touch the enemy at the start, {len(close)} are within one move')
     if held and not close:
         note('no battle group is within one move of the enemy: nothing will happen on the first turns')
-        for k in ks:
-            for a in on.get(k, ()):
+    for k in on:
+        if not nodes[k][0][3] and any(nodes[j][1][0] != nodes[k][1][0] and not nodes[j][0][3] for j in nb[k]):
+            for a in on[k]:
                 if is_hq(a):
                     note(f'{a.name}: headquarters at the front line')
     kp = [i for i, n in enumerate(nodes) if n[1][3] >> 11]
@@ -1118,6 +1195,10 @@ def check_pack(path):
         err('no key point: the operation cannot be won')
     elif len(kp) > max(6, 0.16 * km2):
         note(f'{len(kp)} key points on {km2:.0f} km2; the game has about {0.085 * km2:.0f}')
+    if squads:
+        gone = collections.Counter(r[0][1] for a in acts for k in ('pool',) if a.kid(k) for r in a.kid(k).rows if r[0][1] and count(r) and r[0][1] not in squads)
+        if gone:
+            err(f'{len(gone)} squads are not in the squad tables of the mod: ' + ', '.join(f'{k} ({n} platoons)' for k, n in gone.most_common(8)))
     # turns, texts, scripts
     frames = root.kid('frames').table()
     if len(frames) != turns:
@@ -1132,11 +1213,17 @@ def check_pack(path):
     for t in range(1, turns + 1):
         if f'turn_{t:02d}' not in fns:
             err(f'no script for turn {t}')
+    ring = {}
     for t, k, a, x, y in orders:
         if not (0 <= x < cols and 0 <= y < rows):
             err(f'turn {t}: the order to {a} points off the map')
+        elif k == 'attack' and (x in (0, cols - 1) or y in (0, rows - 1)):
+            ring[t, a] = 1
         if k == 'recon':
             note(f'turn {t}: {a} has a recon order; the computer then keeps out of battles')
+    if ring:
+        note(f'{len(ring)} attacks aim at the outer ring of squares, where nothing can be fought over: ' +
+             ', '.join(f'turn {t} {a}' for t, a in list(ring)[:4]) + (' ...' if len(ring) > 4 else ''))
     idle = {unfcc(a[0]) for k, a in root.kid('ai_orders').table() if a[2] != user and unfcc(a[0]) not in ids}
     if idle:
         note(f'posture rows for {len(idle)} AI names without a platoon here (left over from the template)')
@@ -1242,7 +1329,14 @@ def check_op(op, g, jobs):
                 err(f'turn {t}: the order to {o[1]} points off the map')
         if t > op.turns:
             err(f'orders for turn {t}, but the operation has {op.turns} turns')
+    outer = lambda x, y: not (SQ <= x < op.W - SQ and SQ <= y < op.H - SQ)
+    far = [f'turn {t} {o[1]}' for t, v in sorted(op.orders.items()) for o in v if len(o) == 4 and o[0] != 'move' and outer(o[2], o[3])]
+    if far:
+        note(f'{len(far)} attacks aim at the outer ring of squares, where nothing can be fought over: ' + ', '.join(far[:6]) + (' ...' if len(far) > 6 else ''))
     kps = [p for p in op.places if p.get('value')]
+    for p in kps:
+        if outer(*p['at']):
+            note(f'key point {two(p["name"])[0]} lies in the outer ring of squares; the game gets it on the nearest inner square')
     for a in range(len(kps)):
         for b in range(a):
             d = math.hypot(kps[a]['at'][0] - kps[b]['at'][0], kps[a]['at'][1] - kps[b]['at'][1])
@@ -1636,7 +1730,8 @@ def battle(path):
     text = op.d.get('text', {})
     clock = lambda t: f'{op.clock(t).day} {MONTH[op.clock(t).month][0]}, {op.clock(t):%H:%M}'
     briefs = {t: {s: two(h)[0] for s, h in v.items() if h} for t, v in text.get('briefings', {}).items()}
-    return dict(key=op.id.replace('_', '-').lower(), title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
+    camp = op.campaign and two(op.campaign['title'])[0]
+    return dict(camp=camp or '', key=op.id.replace('_', '-').lower(), title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
                 clocks=[clock(t) for t in range(1, op.turns + 1)], ground=op.ground, front=op.front, fronts={t: v for t, v in op.fronts.items() if t > 1 or v['news']},
                 lines={k: v for k, v in op.lines.items() if k != 'crossing'}, nodes=[[n['mx'], n['my']] for n in g.nodes],
                 places=[dict(name=two(p['name'])[0], at=p['at'], value=p.get('value', 0)) for p in op.places],
@@ -1856,9 +1951,16 @@ def cmd_templates(a):
             print(f'{line:44} {t:26} {sum(map(is_group, m))} groups, {"HQ" if any(map(is_hq, m)) else "NO HQ"}, {len(m)} platoons; {veh}')
 
 
+def squad_names(path):
+    """the squads the mod knows: first column of a list, or None without a list"""
+    if not path:
+        return None
+    return {row[0] for row in csv.reader(open(path, encoding='utf-8')) if row}
+
+
 def cmd_check(a):
     if a.file.endswith('.campack2'):
-        return report(check_pack(a.file), os.path.basename(a.file))
+        return report(check_pack(a.file, squad_names(a.squads)), os.path.basename(a.file))
     op = Op(a.file)
     g = Graph(op)
     return report(check_op(op, g, place(op, g)), op.id)
@@ -1885,7 +1987,7 @@ def cmd_build(a):
         tmp = os.path.join(out, oid + '.campack2.part')
         with open(tmp, 'wb') as fh:
             fh.write(data)
-        ok = report(check_pack(tmp), oid) and ok
+        ok = report(check_pack(tmp, op.squads), oid) and ok
         made.append((tmp, tmp[:-5]))
     for tmp, final in made:
         if ok:
@@ -1893,6 +1995,51 @@ def cmd_build(a):
             print('wrote', final)
         else:
             os.remove(tmp)
+    return ok
+
+
+def _build(job):
+    path, out = job
+    say = io.StringIO()
+    with contextlib.redirect_stdout(say):
+        try:
+            ok = cmd_build(argparse.Namespace(file=path, out=out))
+        except (OpError, OSError, ValueError, KeyError) as e:
+            ok = print('ERROR', e)
+    return bool(ok), say.getvalue()
+
+
+def cmd_campaigns(a):
+    d = read_campaigns(a.file)
+    here = os.path.dirname(os.path.abspath(a.file))
+    out = a.out or os.path.join(here, 'camps')
+    jobs, used, ok = [], {}, True
+    for c in d['campaigns']:
+        ops = [Op(os.path.join(here, o, 'operation.json')) for o in c['operations']]
+        folder = {o.d['chapter'] for o in ops}
+        if len(folder) > 1:
+            raise OpError(f'{two(c["title"])[0]}: its battles name different campaign folders: ' + ', '.join(sorted(folder)))
+        folder = folder.pop()
+        if folder in used:
+            raise OpError(f'{two(c["title"])[0]} and {used[folder]} use the same campaign folder {folder}, so the game would show them as one')
+        if [o.start for o in ops] != sorted(o.start for o in ops):
+            raise OpError(f'{two(c["title"])[0]}: its battles are not in the order of their dates')
+        used[folder] = two(c['title'])[0]
+        to = os.path.join(out, folder)
+        os.makedirs(to, exist_ok=True)
+        if d.get('picture') and ops[0].sw:
+            o = ops[0]
+            lat = o.sw[0] + o.H / 2 / DEG
+            pic = campaign_picture(os.path.join(here, d['picture']), lat, o.sw[1] + o.W / 2 / DEG / math.cos(math.radians(lat)))
+            with open(os.path.join(to, folder.lower() + '.tga'), 'wb') as fh:
+                fh.write(pic)
+        jobs += [(os.path.join(o.dir, 'operation.json'), to) for o in ops]
+    with concurrent.futures.ProcessPoolExecutor() as ex:
+        for good, text in ex.map(_build, jobs):
+            print(text, end='')
+            ok &= good
+    for folder, title in used.items():
+        print(f'{title}: {folder}, {len(glob.glob(os.path.join(out, folder, "*.campack2")))} packs')
     return ok
 
 
@@ -1923,9 +2070,10 @@ def main():
     s = sub.add_parser('fronts'); s.add_argument('file'); s.add_argument('files', nargs='+')
     s = sub.add_parser('view'); s.add_argument('file', nargs='+'); s.add_argument('-o', '--out')
     s = sub.add_parser('templates'); s.add_argument('packs'); s.add_argument('text', nargs='?')
-    s = sub.add_parser('check'); s.add_argument('file')
+    s = sub.add_parser('check'); s.add_argument('file'); s.add_argument('--squads', help='list of the squads the mod has')
     s = sub.add_parser('preview'); s.add_argument('file'); s.add_argument('-o', '--out'); s.add_argument('--turn', type=int, default=1)
     s = sub.add_parser('build'); s.add_argument('file'); s.add_argument('-o', '--out')
+    s = sub.add_parser('campaigns'); s.add_argument('file'); s.add_argument('-o', '--out')
     s = sub.add_parser('selftest'); s.add_argument('packs')
     a = ap.parse_args()
     try:

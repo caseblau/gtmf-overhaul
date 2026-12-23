@@ -100,3 +100,27 @@ On later turns the map page shows units at the goals of their orders, kept on th
 Positions are taken as given and moved only to the nearest free place. Battles start where battle groups of both sides are neighbours. The build says how many are at the start and how many are within one move.
 
 No pack made with this tool has been played in the game yet.
+
+## Campaigns
+`campaigns.json` in the folder that holds the operation folders groups battles into campaigns. Every campaign needs a `chapter` of its own in its operation files: the game lists one campaign per folder under `camps`.
+
+```json
+{"campaigns": [{"id": "studzianki", "operations": ["08_08_Studzianki", "08_12_Studzianki"], "title": ["English", "Russian"],
+  "introduction": {"USSR": ["", ""], "GER": ["", ""]},
+  "between_battles": [{"after": "08_08_Studzianki", "before": "08_12_Studzianki", "text": ["", ""]}],
+  "historical_outcome": ["", ""]}],
+ "picture": "1943_07_mius.tga", "squads": "squad_men.csv"}
+```
+
+- `texts` may name a file that holds the `campaigns` list instead.
+- `opkit.py campaigns campaigns.json [-o camps]` builds every battle into `camps/<chapter>/` with the campaign picture `<chapter>.tga`. It stops when two campaigns share a folder or battles are out of order.
+- `picture` is the picture of a campaign of the game (map of Europe with a red spot, 160 x 100); the spot is moved to the battle.
+- The introduction is the first page of the first battle, in place of that battle's `background`. The text between battles goes in front of the later battle's background. The outcome is the "historical background" of the last battle.
+- `build` uses the same file, so single builds have the same texts.
+- `squads` lists the squads the mod has (first column). A pack with an unknown squad is not written. `check x.campack2 --squads FILE` does the same for a finished pack.
+
+## Learned from the game's own ten operations
+- Units come in from the outer ring of squares, and no way leads back out: an inner node does not list its links to the ring. Packs are written that way.
+- No attack of the game aims at the outer ring, and no key point lies there. `check` notes ours.
+- The game's own packs do have platoons without their formation's AI name and own platoons under the computer, so these are notes, not errors.
+- The game has texts in 13 languages; packs made here have English and Russian.

@@ -148,6 +148,6 @@ for(const i of ['l_hq','l_arrow','l_name','l_est'])$(i).onchange=over;for(const 
 addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape')pick(null)});
 new ResizeObserver(()=>over()).observe(M);
 function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=null;turn=1;$('which').value=D.key;$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
-$('title').hidden=!($('which').hidden=ALL.length<2);$('which').innerHTML=ALL.map(b=>`<option value="${esc(b.key)}">${esc(b.title)}</option>`).join('');
+$('title').hidden=!($('which').hidden=ALL.length<2);{const o=b=>`<option value="${esc(b.key)}">${esc(b.title)}</option>`,c=[...new Set(ALL.map(b=>b.camp))];$('which').innerHTML=c.map(k=>{const v=ALL.filter(b=>b.camp===k).map(o).join('');return k?`<optgroup label="${esc(k)}">${v}</optgroup>`:v}).join('')}
 $('which').onchange=e=>{location.hash=e.target.value};addEventListener('hashchange',load);load();
 </script></body></html>
