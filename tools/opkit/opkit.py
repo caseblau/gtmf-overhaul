@@ -875,6 +875,44 @@ class Build:
                 raise OpError(f'{q.name}: no command platoon left for this battle group; use fewer groups or a larger template')
 
         self._attach(plat, taken)
+        self._signs(plat)
+
+    def _signs(self, plat):
+        """the picture every battle group and headquarters shows on the operation map: a group that of its main arm (its tanks when it is led by a tank command,
+        else the kind most of its platoons are, so a rifle company with one mortar platoon stays infantry), a headquarters the flag of its level.
+        The game turns the picture into the sign of the chosen set (its tables tm_remap and tm_remap_bg)."""
+        def arm(p):
+            t, s = unfcc(p.get('real_type')), p.get('str_sprite') or ''
+            guns = ' '.join(r[0][1] for r in p.kid('pool').rows)
+            if t == 'SCT':
+                return 'scouts'
+            if t in ('STR', 'SUPM'):
+                return t
+            if re.search(r'mortar|_pm38|_mt\d|_gr42|_grw', guns) or s == 'plu_mortars':
+                return 'mortars'
+            return 'rifles' if s in ('plu_rifles', 'plu_smg', 'pl_sdkfz251') and t == 'UNI' else re.sub(r'pl_(zis3|m30|lefh|c17s_howit)$', 'artillery', s)
+        rank = ['STR', 'SUPM', 'scouts', 'rifles', 'plu_saps', 'pl_pak40', 'pl_53k', 'artillery', 'pl_flak36', 'mortars']
+        level = [(r'\bCoy\b|\bcoy\b', 'plu_commander'), (r'\b(Bn|MRB)\b|^I+/|dug-in StuG|reserve$|Aslt Guns$', 'plu_bn'), (r'Rgt|Regt|artillery$|(RR|AR|GR|TR|LAR|HAR|MtrR|HowR|PzGR|SPGR)\b', 'plu_rgt'),
+                 (r'Bde\b', 'plu_bde'), (r'\b(RC|TC)\b|Corps', 'plu_corp'), (r'\b(RD|GD)\b|Div\b', 'plu_div')]
+        for q, info in self.act:
+            if is_hq(q):
+                name = two(info['f']['name'])[0]
+                key = info['f'].get('sign') or next((k for r, k in level if re.search(r, name)), None)
+                if key:
+                    q.set('str_sprite', key)
+                continue
+            if not is_group(q):
+                continue
+            mem = [plat[r[0][1]] for r in q.kid('slots').rows if r[0][1] in plat]
+            lead = [p for p in mem if unfcc(p.get('real_type')) in ('COM', 'COMC')][:1]
+            line = [p for p in mem if unfcc(p.get('real_type')) not in ('COM', 'COMC', 'CTRL', 'CAMP', 'REP')]
+            if not line:
+                continue
+            kinds = collections.Counter(arm(p) for p in line)
+            tanks = [a for a in ('STR', 'SUPM') if a in kinds] if lead and 'tank' in (lead[0].get('str_sprite') or '') else []
+            main = tanks[0] if tanks else min(kinds, key=lambda a: (-kinds[a], rank.index(a) if a in rank else 99))
+            of = collections.Counter(p.get('str_sprite') for p in line if arm(p) == main)
+            q.set('str_sprite', 'plu_mortars' if main == 'mortars' else of.most_common(1)[0][0])
 
     def _attach(self, plat, taken):
         """platoons of other units inside battle groups: the ones asked for with "attach", then for every artillery unit one observer
@@ -2228,7 +2266,7 @@ def cmd_view(a):
             d['bg'] = next((v for k, v in of.items() if d['key'].startswith(k)), '')
     first = Op(a.file[0])
     page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'view.html'), encoding='utf-8').read()
-    page = page.replace('<!--BGROUPS-->', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bgroups.html'), encoding='utf-8').read())      # the drawing of a battle group, shared with the unit map page
+    page = page.replace('<!--BGROUPS-->', __import__('bgroups').fragment())      # the drawing of a battle group, shared with the unit map page
     out = a.out or os.path.join(first.dir, f'{first.id}_map.html')
     with open(out, 'w', encoding='utf-8') as fh:
         fh.write(page.replace('/*DATA*/', json.dumps(data, ensure_ascii=False).replace('<', '\\u003c')))

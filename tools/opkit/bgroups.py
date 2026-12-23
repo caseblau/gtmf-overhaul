@@ -2,7 +2,7 @@
 spot with men, vehicles and weapons, and the platoons, observers and aircraft it can still draw from the formations it names.
 Everything is read from the built operation and game-build/units (squad_men.csv, squad_equipment.csv, support_rows.csv); only the plain words for
 the game's names stand here, and a name without a word stops the build."""
-import collections, csv, glob, os, re
+import base64, collections, csv, glob, io, json, os, re
 import opkit as O
 
 GB = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'game-build')
@@ -35,6 +35,57 @@ ROWS = {r['call']: (sum(int(x) for x in r['rounds by shell type'].split(';')), i
 for f in glob.glob(os.path.join(GB, 'units', '**', '*.delta'), recursive=True):      # the mod's own calls
     for m in re.finditer(r"\|supports\|[@\w]+\|(\w+)\|s:\w+\|s:\w+\|u:'ART'\|a:([\d;]+)\|a:\d+\|a:(\d+)", open(f, encoding='utf-8').read()):
         ROWS.setdefault(m[1], (sum(map(int, m[2].split(';'))), int(m[3])))
+
+
+SIGNS = os.path.join(GB, '..', 'game-study', 'operation-screens', 'signs')      # the game's own pictures; they stay out of the public repository
+sign = json.load(open(os.path.join(SIGNS, 'signs.json'))) if os.path.isdir(SIGNS) else {}
+TINT = {'G': (153, 153, 153), 'S': (190, 50, 52)}                         # what the game makes of the white in a sign: German grey, Soviet red (as its "?" for a Soviet unit)
+KEY = {'G': ['rp_commander', 'rp_rgtcmd', 'rp_divcmd', 'bg_rifles', 'bg_tank', 'bg_spguns', 'bg_artillery', 'bg_atguns', 'bg_aaguns', 'bg_mech', 'bg_saps', 'bg_scouts'],      # the signs of the legends
+       'S': ['rp_commander', 'rp_rgtcmd', 'rp_divcmd', 'rp_rifles', 'rp_tank', 'rp_htank', 'rp_spguns', 'bg_artillery', 'rp_howit', 'rp_mortars', 'bg_atguns', 'rp_scouts']}
+drawn = set()                                                             # signs asked for since the start; fragment() puts them on the page
+
+
+def icon(p, group):
+    """the game's sign for a platoon or a battle group (its table tm_remap or tm_remap_bg)"""
+    t = 'G' if p.get('side') == O.GER else 'S'                            # German units have the German set of signs, Soviet and Polish units the Soviet one
+    n = sign.get(p.get('str_sprite'), {'G': ('rp_commander', 'bg_rifles'), 'S': ('rp_commander', 'rp_rifles')})[t][group]
+    drawn.add((n, t))
+    return n
+
+
+def title(spots, f):
+    """the label under the sign as the game writes it, company and regiment: "5./130" German, "4/100" Soviet; a unit without numbered companies keeps its own short name"""
+    s = re.sub(r'^I+/', '', O.two(f.get('short') or f['name'])[0])
+    m = next((m for x in spots if x[0] in ('COM', 'COMC') and len(x) > 1 for m in [re.search(r'(\d+)(?:st|nd|rd|th) (?:Company|Battery)', x[2])] if m), None)
+    text = next((x[2] for x in spots if x[0] in ('COM', 'COMC') and len(x) > 1), '')
+    b = re.search(r'(\d)(?:st|nd|rd|th) Battalion|(SMG) battalion', text)
+    if m and b:                                                           # led by the first company of a battalion: the battalion counts
+        return f"{b[2] or ['', 'I', 'II', 'III', 'IV'][int(b[1])]}/{s}"
+    return s if not m else f"{m[1]}{'./' if f['side'] == 'GER' else '/'}{s}"
+
+
+def fragment():
+    """bgroups.html with the pictures of the signs, nodes and key points behind it, for both pages"""
+    out = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bgroups.html'), encoding='utf-8').read()
+    if not sign:
+        plain = '<path d="M30 14h68l16 16v68l-16 16H30L14 98V30z" fill="%s" stroke="#000" stroke-width="6"/>'
+        return out + '<svg width="0" height="0" style="position:absolute" aria-hidden="true">' + ''.join(
+            f'<symbol id="{n}_{t}" viewBox="0 0 128 128">{plain % ("#999" if t == "G" else "#be3234")}</symbol>' for n, t in sorted(drawn)) + ''.join(
+            f'<symbol id="{n}" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="#eee" stroke="#000" stroke-width="3"/></symbol>' for n in ('move_pt', 'key_pt')) + '</svg>'
+    from PIL import Image
+    def picture(n, tint=None, box=None):
+        im = Image.open(os.path.join(SIGNS, n + '.png')).convert('RGBA')
+        im = im.crop(box) if box else im
+        if tint:
+            im = Image.merge('RGBA', [c.point(lambda v, t=t: v * t // 255) for c, t in zip(im.split()[:3], tint)] + [im.getchannel('A')])
+        b = io.BytesIO(); im.save(b, 'WEBP', quality=90, method=6)
+        return im.width, 'data:image/webp;base64,' + base64.b64encode(b.getvalue()).decode()
+    todo = [(f'{n}_{t}', f'{n}_{t}', TINT[t]) for n, t in sorted(drawn | {(n, t) for t, l in KEY.items() for n in l})] + [('move_pt', 'move_pt', (230, 230, 230)), ('key_pt', 'key_pt', None)]
+    body = ''
+    for i, n, c in todo:
+        w, src = picture(n, c)
+        body += f'<symbol id="{i}" viewBox="0 0 {w} {w}"><image width="{w}" height="{w}" href="{src}"/></symbol>'
+    return out + f'<svg width="0" height="0" style="position:absolute" aria-hidden="true">{body}</svg>'
 
 
 def word(table, key, what):
@@ -110,10 +161,10 @@ def table(op, b):
                 p = plat.get(r[0][1])
                 if p is not None and O.unfcc(p.get('real_type')) == 'CTRL' and any(x[4][1] for x in p.kid('pool').rows):
                     riding[unit[p.name]].append([kind(p), info['f']['id'], len(groups[info['f']['id']])])
-            groups[info['f']['id']].append(dict(s=spots, p=[(q.get(k) or '')[2:] for k in ('pool', 'pool2', 'pool3', 'pool4') if q.get(k)]))
+            groups[info['f']['id']].append(dict(i=icon(q, 1), l=title(spots, info['f']), s=spots, p=[(q.get(k) or '')[2:] for k in ('pool', 'pool2', 'pool3', 'pool4') if q.get(k)]))
         elif q.name not in used and O.unfcc(q.get('real_type')) not in ('CAMP', 'REP'):
             free[unit[q.name]][kind(q)] += 1
     named = {i for g in groups.values() for x in g for i in x['p']} | {x[3] for g in groups.values() for y in g for x in y['s'] if len(x) > 3 and x[3]}
     side = {'ra': 'USSR', 'we': 'GER'}
     whole = {side[k]: sorted(free.get(f'{k}_{v}', {}).items()) for k, v in (('ra', 'rgk'), ('we', 'okh'))}
-    return dict(t=types, f={i: [O.two(op.by[i]['name'])[0], sorted(free.get(i, {}).items()), riding.get(i, [])] for i in named}, n={i: O.two(op.by[i].get('short') or op.by[i]['name'])[0] for i in groups}, g=groups, all=whole, fits={k: list(v) for k, v in O.SLOT.items()})
+    return dict(t=types, f={i: [O.two(op.by[i]['name'])[0], sorted(free.get(i, {}).items()), riding.get(i, [])] for i in named}, n={i: O.two(op.by[i].get('short') or op.by[i]['name'])[0] for i in groups}, g=groups, all=whole, fits={k: list(v) for k, v in O.SLOT.items()}, h={info['f']['id']: icon(q, 0) for q, info in b.act if O.is_hq(q)})
