@@ -155,6 +155,7 @@ class Op:
         self.front, self.ground = d['front'], d['german_ground']
         self.places = d.get('places', [])
         self.forms = d['formations']
+        self.fours = None
         self.by = {}
         for f in self.forms:
             if f['id'] in self.by:
@@ -216,21 +217,67 @@ class Op:
 
 # ================================================================ map graph
 def crowded(op):
-    """the inner squares that get four places instead of two: three or more units of both sides want to stand there at the start
-    (counted with four places everywhere), or map.four_places names the square"""
-    g = Graph(op, 4)
-    n = collections.Counter((g.nodes[j['node']]['x'], g.nodes[j['node']]['y']) for j in place(op, g) if 'node' in j and j['turn'] == 1)
-    out = {q for q, k in n.items() if k > 2} | {tuple(q) for q in op.d['map'].get('four_places', [])}
-    return {(x, y) for x, y in out if 0 < x < op.cols - 1 and 0 < y < op.rows - 1}
+    """{inner square: turn} that really need four places, the others get two. A square needs them when, with two, a unit would
+    stand more than map.max_shift (700 m) from its position at the start, or would find no free place on its own side within one
+    square of where its orders and the front take it on a later turn. map.four_places names squares by hand."""
+    if op.fours is not None:
+        return op.fours
+    need = {tuple(q): 0 for q in op.d['map'].get('four_places', [])}
+    inner = lambda q: 0 < q[0] < op.cols - 1 and 0 < q[1] < op.rows - 1
+    full, cap = Graph(op, 4), int(op.d.get('max_shift', 700))
+    home = lambda p: (int(p[0] // SQ), int((op.H - p[1]) // SQ))
+    best = {(j['f']['id'], j['what'], j['k']): j for j in place(op, full)}
+    while True:                                                 # the start, with the very placing the build uses
+        g, far = Graph(op, 2, need), []
+        for j in place(op, g):
+            b = best[j['f']['id'], j['what'], j['k']]
+            if 'node' in b and (j['turn'] == 1 or b['shift'] <= cap) and j.get('shift', 9e9) > max(cap, b['shift'] + 1):
+                n = full.nodes[b['node']]
+                far += [q for q in ((n['x'], n['y']), home(j['at'])) if inner(q) and q not in need][:1]
+        if not far:
+            break
+        need[collections.Counter(far).most_common(1)[0][0]] = 1
+    path = walk(op, {k: (full.nodes[j['node']]['mx'], full.nodes[j['node']]['my'], j['turn']) for k, j in best.items() if 'node' in j})
+    low = {(n['x'], n['y'], n['dx'], n['dy']) for n in Graph(op, 2, {}).nodes}
+    base = [(n['x'], n['y'], n['dx'], n['dy']) in low for n in full.nodes]
+    owner = {}
+    for t in range(2, op.turns + 1):
+        at = [(p[t - 1], op.by[k[0]]['side']) for k, p in path.items() if p[t - 1]]
+        key = id(op.front_on(t))
+        if key not in owner:
+            owner[key] = [op.side_on(t, n['mx'], n['my']) for n in full.nodes]
+        reach = [[k for d, k in sorted((math.hypot(n['mx'] - p[0], n['my'] - p[1]), k) for k, n in enumerate(full.nodes)
+                                       if owner[key][k] == side and abs(n['mx'] - p[0]) < SQ and abs(n['my'] - p[1]) < SQ) if d <= SQ] for p, side in at]
+        who = {}
+
+        def seat(i, seen):
+            for k in reach[i]:
+                if k not in seen and (base[k] or (full.nodes[k]['x'], full.nodes[k]['y']) in need):
+                    seen.add(k)
+                    if k not in who or seat(who[k], seen):
+                        who[k] = i
+                        return True
+            return False
+        for i in range(len(at)):
+            seen = set()
+            while not seat(i, seen):
+                stuck = {i} | {who[k] for k in seen if k in who}        # these units share too few places: open the square most of them want
+                want = collections.Counter(q for u in stuck for q in {(full.nodes[k]['x'], full.nodes[k]['y']) for k in reach[u]} if inner(q) and q not in need)
+                if not want:
+                    break
+                need[max(want, key=lambda q: (want[q], sum(home(at[u][0]) == q for u in stuck), q))] = t
+                seen = set()
+    op.fours = {q: t for q, t in need.items() if inner(q)}
+    return op.fours
 
 
 class Graph:
-    def __init__(self, op, inner=None):
+    def __init__(self, op, inner=None, fours=()):
         self.op = op
         inner = inner or op.d['map'].get('nodes_inner', 'auto')
         if inner not in (2, 4, 'auto'):
             raise OpError('map.nodes_inner must be "auto", 2 or 4')
-        self.crowded = crowded(op) if inner == 'auto' else set()
+        self.crowded = crowded(op) if inner == 'auto' else fours
         quarters = ((256, 256), (-256, -256), (-256, 256), (256, -256))   # dy counts southward
         self.nodes, by = [], collections.defaultdict(list)
         for y in range(op.rows):
@@ -1390,7 +1437,8 @@ def check_op(op, g, jobs):
         wrong = sum(op.side_at(*q) != w['side'] for q in w['line'])
         if wrong * 2 > len(w['line']):
             err(f'{nm}: {w["side"]} defences on enemy ground')
-    note(f'{len(g.crowded)} crowded inner squares have four places, the others two')
+    note(f'{len(g.crowded)} of {(op.cols - 2) * (op.rows - 2)} inner squares need four places, the others have two: ' +
+         ', '.join(f'{q[0] + 1}/{q[1] + 1}' + (f' (turn {t})' if t > 1 else '') for q, t in sorted(g.crowded.items())) + '; column/row from the top left')
     size = [f['id'] for f in op.forms if f.get('hq') and not f.get('size')]
     if size:
         note(f'{len(size)} formations without a recorded or estimated size: ' + ', '.join(size[:6]) + (' ...' if len(size) > 6 else ''))

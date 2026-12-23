@@ -36,7 +36,7 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `map.sw` | `[lat, lon]` of the south-west corner; `map.lat_mid` if the terrain uses another middle latitude |
 | `map.squares` | `[columns, rows]` of 1024 m squares, both even |
 | `map.first_cell` | first terrain cell, normally `[1, 1]` |
-| `map.nodes_inner` | `"auto"` (default): two places in an inner square, four where three or more units stand at the start. Or 2 or 4 for all. Edge squares always have four |
+| `map.nodes_inner` | `"auto"` (default): two places in an inner square, four only where they are needed: with two, a unit would stand more than `max_shift` (700 m) from its position at the start, or find no free place within one square on a later turn. `check` lists the squares and the turn. Or 2 or 4 for all. Edge squares always have four |
 | `map.four_places` | more squares with four places, `[[column, row]]` counted from 0 at the top left, as on the preview |
 | `map.lines` | `road`, `rail`, `river`, `woods` (lists of lines or outlines), `crossing` (points); or the name of a JSON file with them, which `lines` writes. A river without a crossing cannot be passed |
 | `start`, `turns`, `hours_per_turn` | `"1944-08-08 10:00"`, number of turns, 4 |
@@ -123,6 +123,7 @@ No pack made with this tool has been played in the game yet.
 - `squads` lists the squads the mod has (first column). A pack with an unknown squad is not written. `check x.campack2 --squads FILE` does the same for a finished pack.
 
 ## Learned from the game's own ten operations
+- Places in an inner square: two everywhere in six packs (17 July with other rules, 30 July, 30 October), three or four in the other four (17 July, 28 August).
 - Units come in from the outer ring of squares, and no way leads back out: an inner node does not list its links to the ring. Packs are written that way.
 - No attack of the game aims at the outer ring, and no key point lies there. `check` notes ours.
 - The game's own packs do have platoons without their formation's AI name and own platoons under the computer, so these are notes, not errors.
