@@ -1043,7 +1043,7 @@ class Build:
                                      for i, j, c, k in g.links]
         # ... and a row for every platoon it binds: (marker, (platoon, side of the line))
         root.kid('tac_limits').rows = [[cell(P.K_STR, b['name']), cell(P.K_ARR, (q0.get('uid'), b['flag'][info['f']['id']], 0, 0))]
-                                       for b in limits(op) for q0, info in self.act if info.get('f') and info['f']['id'] in b['flag']]
+                                       for b in limits(op) if b['name'] for q0, info in self.act if info.get('f') and info['f']['id'] in b['flag']]
         text = {l: dict(v) for l, v in self.text.items()}
 
         def say(key, pair):
@@ -1059,7 +1059,7 @@ class Build:
                           cell(P.K_ARR, (c0 + int(x // 2048), r0 + int(y // 2048), 2 if h else 3 if p.get('value', 0) >= 4 or p.get('main') else 1, 1)),
                           cell(P.K_STR, key)])
         # boundaries: a marker gives the line, as in the game's operations of 17 July (new version) and October 1941
-        bound = limits(op)
+        bound = [b for b in limits(op) if b['name']]
         for b in bound:
             x, y = min(max(b['mid'][0], 1), op.W - 1), op.H - min(max(b['mid'][1], 1), op.H - 1)
             marks.append([cell(P.K_VEC, (x % 2048, 0, y % 2048)), cell(P.K_VEC, (500, 0, 25, math.atan2(b['u'][0], -b['u'][1]))),
@@ -1128,44 +1128,68 @@ def limits(op):
     """the boundaries as the game enforces them (read in its program, routine 1800da5e0): a boundary is ONE straight line
     across the whole map, given by a marker (a point and an angle), and a row for every platoon it binds, with the side of
     the line that platoon must keep to. The computer then never chooses a target node on the other side.
-    Here: the straight line from the first to the last point of "line"; every formation under an id of "between" (or of
-    "keeps", for a line that binds formations on one side only) is bound to the side on which most groups of that named
-    formation stand.
-    Returns [dict(name, mid, u, flag={formation id: 0 or 1}, astride=[ids], bend=metres)]."""
-    out = []
+    A drawn boundary is usually bent, so for each formation named in "between" (or "keeps": binds one side only) the
+    straight line is chosen among the drawn line's own pieces and its chord: the one nearest to the drawn line that leaves
+    every group and every order target of that formation, and of all under it, on its own side. A formation for which no
+    such line exists is not bound, so a boundary never stops an order of the plan.
+    Returns [dict(name, own, mid, u, flag={formation id: 0 or 1}, tops=[ids], loose=[ids not bound], bend=metres)]."""
+    out, n = [], 0
     for k, b in enumerate(op.d.get('boundaries', [])):
         line = [tuple(q[:2]) for q in b.get('line', [])]
         if len(line) < 2 or b.get('drawn_only'):
             continue
-        (ax, ay), (bx, by) = line[0], line[-1]
-        L = math.hypot(bx - ax, by - ay)
-        if L < 1:
-            continue
-        u = ((bx - ax) / L, (by - ay) / L)
-        right = lambda x, y: (x - ax) * u[1] - (y - ay) * u[0]     # > 0: right of the line, looking from its first point to its last
-        tops, flag, astride, r = list(dict.fromkeys(b.get('between', []) + b.get('keeps', []))), {}, [], collections.defaultdict(dict)
+        own = two(b.get('name', f'boundary {k + 1}'))[0]
+
+        def beside(x, y):                                          # > 0: right of the drawn line, by its nearest piece
+            best = None
+            for (ax, ay), (bx, by) in zip(line, line[1:]):
+                L2 = (bx - ax) ** 2 + (by - ay) ** 2 or 1
+                t = min(max(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L2, 0), 1)
+                d = math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay))
+                if best is None or d < best[0]:
+                    best = (d, (x - ax) * (by - ay) - (y - ay) * (bx - ax))
+            return best[1]
+        cands = []
+        for (ax, ay), (bx, by) in [(line[0], line[-1])] + list(zip(line, line[1:])):
+            L = math.hypot(bx - ax, by - ay)
+            if L >= 200:
+                u = ((bx - ax) / L, (by - ay) / L)
+                right = lambda x, y, a=(ax, ay), u=u: (x - a[0]) * u[1] - (y - a[1]) * u[0]
+                cands.append(dict(mid=((ax + bx) / 2, (ay + by) / 2), u=u, right=right, bend=max(abs(right(x, y)) for x, y in line)))
+        cands.sort(key=lambda c: c['bend'])
+        tops = list(dict.fromkeys(list(b.get('between', [])) + list(b.get('keeps', []))))
+        under, pts = collections.defaultdict(list), collections.defaultdict(list)
         for f in op.forms:
-            at = [g['at'] for g in f.get('groups', []) if isinstance(g.get('at'), (list, tuple))]
-            if isinstance(f.get('hq'), (list, tuple)):
-                at.append(f['hq'])
             q = f
-            while q:                                               # the nearest formation above that the boundary names
-                if q['id'] in tops:
-                    r[q['id']][f['id']] = [right(*v[:2]) for v in at]
-                    break
+            while q and q['id'] not in tops:
                 q = op.by.get(q.get('parent'))
-        for top, under in r.items():                               # a whole formation keeps to the side of most of its groups
-            every = [v for vs in under.values() for v in vs]
-            if not every:
+            if not q:
                 continue
-            keep = 0 if sum(v > 0 for v in every) * 2 >= len(every) else 1     # the game: 0 keeps to the right, 1 to the left
-            for fid, vs in under.items():
-                flag[fid] = keep
-                if any((v < -150) if keep == 0 else (v > 150) for v in vs):
-                    astride.append(fid)
-        bend = max(abs(right(x, y)) for x, y in line)
-        out.append(dict(name=f'bnd_{k + 1:02d}', own=two(b.get('name', f'boundary {k + 1}'))[0], mid=((ax + bx) / 2, (ay + by) / 2), u=u,
-                        flag=flag, astride=astride, bend=bend, right=right))
+            under[q['id']].append(f['id'])
+            here = [g['at'][:2] for g in f.get('groups', []) if isinstance(g.get('at'), (list, tuple))]
+            if isinstance(f.get('hq'), (list, tuple)):
+                here.append(f['hq'][:2])
+            pts[q['id']] += [(v, True) for v in here]
+            pts[q['id']] += [((o[2], o[3]), False) for os_ in op.orders.values() for o in os_ if len(o) == 4 and o[1] == f['id']]
+        chosen, loose = {}, []
+        for top in tops:
+            start = [beside(*v) for v, first in pts[top] if first]
+            if not start:
+                continue
+            keep = 0 if sum(v > 0 for v in start) * 2 >= len(start) else 1      # the game: 0 keeps to the right, 1 to the left
+            fit = next((j for j, c in enumerate(cands)
+                        if all((c['right'](*v) > (-150 if first else 0)) if keep == 0 else (c['right'](*v) < (150 if first else 0))
+                               for v, first in pts[top])), None)
+            if fit is None:
+                loose.append(top)
+            else:
+                chosen.setdefault(fit, {}).update({fid: keep for fid in under[top]})
+        for j, flag in sorted(chosen.items()):
+            n += 1
+            out.append(dict(name=f'bnd_{n:02d}', own=own, mid=cands[j]['mid'], u=cands[j]['u'], flag=flag, bend=cands[j]['bend'],
+                            tops=[t for t in tops if t in flag], loose=[]))
+        if loose or not chosen:
+            out.append(dict(name=None, own=own, flag={}, tops=[], loose=loose, bend=0))
     return out
 
 
@@ -2146,18 +2170,17 @@ def check_op(op, g, jobs):
             if best is None or d < best[0]:
                 best = (d, (bx - ax) * (y - ay) - (by - ay) * (x - ax))
         return best[1]
+    held = collections.defaultdict(list)
     for b in limits(op):
-        if not b['flag']:
+        if b['name']:
+            held[b['own']] += b['tops']
+        if b['loose']:
+            note(f'boundary {b["own"]}: no straight line keeps every group and order of {", ".join(b["loose"])} on its side, so the game '
+                 f'does not hold {"it" if len(b["loose"]) == 1 else "them"} to this boundary (the game knows only straight lines across the whole map)')
+        elif not b['name']:
             note(f'boundary {b["own"]}: binds nobody (no formation of "between" or "keeps" stands on the map)')
-        if b['bend'] > 400:
-            note(f'boundary {b["own"]}: the game knows only one straight line across the whole map; the drawn line leaves it by '
-                 f'{b["bend"]:.0f} m. Give the two ends so that the straight line fits, or split the formations ("keeps")')
-        if b['astride']:
-            note(f'boundary {b["own"]}: has groups beyond it at the start; they are held to the side of their formation and cannot move on where they stand: ' + ', '.join(b['astride']))
-        for t in sorted(op.orders):
-            for o in op.orders[t]:
-                if len(o) == 4 and o[1] in b['flag'] and (b['right'](o[2], o[3]) > 0) != (b['flag'][o[1]] == 0) and abs(b['right'](o[2], o[3])) > 150:
-                    note(f'turn {t}: {o[1]} is ordered to {o[2]:.0f}, {o[3]:.0f}, beyond the straight boundary {b["own"]}: the game will not let it go there')
+    if held:
+        note('boundaries the game will hold: ' + '; '.join(f'{k}: {", ".join(v)}' for k, v in held.items()))
     crossed = []
     for b in op.d.get('boundaries', []):
         line = [tuple(q[:2]) for q in b.get('line', [])]
