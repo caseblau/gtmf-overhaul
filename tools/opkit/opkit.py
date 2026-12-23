@@ -184,6 +184,33 @@ class Op:
                 same = len(l) == 1 and self.ground[:n] == self.front    # the ground is the front closed round the map edge
                 self.fronts[int(t)] = dict(front=l, ground=[l[0] + self.ground[n:]] if same else None, news=[])
 
+    def pools(self, f):
+        """for each battle group of a formation the formations it may call on: itself, its parent and the units that support it.
+        A support unit stays whole and can serve any number of battle groups. A battle group has room for four names, so where a
+        formation has more support than that, it is shared out over its battle groups."""
+        def under(top):
+            kids = [q for q in self.forms if q.get('parent') == top]
+            return {top} | {i for q in kids for i in under(q['id'])}
+        sup = list(f.get('support', []))
+        for q in self.forms:
+            for t in q.get('supports', []):
+                if q['side'] == f['side'] and q['id'] != f['id'] and (t == f['id'] or t in self.by and not self.by[t]['groups'] and f['id'] in under(t)):
+                    sup.append(q['id'])
+        sup = [i for n, i in enumerate(sup) if i not in sup[:n] and i != f.get('parent')]
+        out = []
+        for k, g in enumerate(f['groups']):
+            own = list(dict.fromkeys(g.get('support', []) + g.get('attach', [])))
+            own = [i for i in own if i not in (f['id'], f.get('parent'))]
+            rest = [i for i in sup if i not in own]
+            fixed = [f['id']] + ([f['parent']] if f.get('parent') else [])
+            if f.get('parent') and self.by.get(f['parent'], {}).get('empty') and len(own) + len(rest) > 2:
+                fixed.pop()                                     # the parent is only a name: its place is worth more to a real unit
+            room = max(0, 4 - len(fixed) - len(own))
+            if len(rest) > room:
+                rest = [rest[(k * room + i) % len(rest)] for i in range(room)]
+            out.append(fixed + own + rest)
+        return out
+
     def front_on(self, t):
         return self.fronts[max(k for k in self.fronts if k <= t)]
 
@@ -578,11 +605,28 @@ class Build:
                    (not keep or re.search(keep, p.name)) and not (drop and re.search(drop, p.name))]
         groups = [p for p in members if is_group(p)]
         want = f['groups']
-        if want and not groups:
-            raise OpError(f'{fid}: template {tname} has no battle group to clone')
+        fresh = bool(want) and not groups                       # guns, Flak, engineers without a battle group of their own: make one a company
+        if fresh:
+            lead = [p for p in members if unfcc(p.get('real_type')) == 'COMC']
+            some = next((p for v in tp.members.values() for p in v if is_group(p) and p.get('side') == fcc(side)), None)
+            if len(lead) < len(want) or some is None:
+                raise OpError(f'{fid}: {len(want)} battle groups, but the template {tname} has {len(lead)} companies with a command platoon' +
+                              ('' if lead else '; such a unit fights through its observers, see "supports"'))
+            for c in lead[:len(want)]:
+                line = [p for p in members if p is not c and not is_hq(p) and p.get('code') & 0xff0 == c.get('code') & 0xff0
+                        and unfcc(p.get('real_type')) in ('SUP', 'SUPM', 'STR', 'UNI', 'SCT')][:7]
+                if not line:
+                    raise OpError(f'{fid}: the company of {c.name} has only its command, too little for a battle group')
+                b = some.copy()
+                b.name = c.name + '_group'
+                b.set('str_sprite', line[0].get('str_sprite'))
+                b.set('bg', line[0].get('real_type'))
+                b.kid('slots').rows = [[cell(P.K_STR, x.name), cell(P.K_UINT, fcc(o))] for x, o in
+                                       [(c, 'COM')] + [(x, unfcc(x.get('real_type'))) for x in line]]
+                groups.append(b)
         if f.get('hq') and not any(is_hq(p) for p in members):
             raise OpError(f'{fid}: template {tname} has no headquarters')
-        hi, made, tmap = self._high(), [], {}
+        hi, made, tmap, calls = self._high(), [], {}, self.op.pools(f)
         plain = [p for p in members if not is_group(p)]
         for p in plain + [groups[min(k, len(groups) - 1)] for k in range(len(want))]:
             q = p.copy()
@@ -604,7 +648,7 @@ class Build:
             info = dict(f=f, tpl=p, tform=tname, group=gk)
             made.append((q, info))
             self._platoon_text(f, names, p, q, gk, tp, want)
-            pools = ['p_' + fid] + (['p_' + f['parent']] if f.get('parent') else []) + ['p_' + s for s in f.get('support', [])]
+            pools = ['p_' + i for i in (calls[gk] if gk is not None else [fid])]
             for k, slot in enumerate(('pool', 'pool2', 'pool3', 'pool4')):
                 q.set(slot, pools[k] if k < len(pools) and (k == 0 or is_group(q)) else '')
             if f.get('strength') and q.get('params')[0]:
@@ -744,6 +788,68 @@ class Build:
                 taken.add(best[1].name)
             elif role == 'COM':
                 raise OpError(f'{q.name}: no command platoon left for this battle group; use fewer groups or a larger template')
+
+        self._attach(plat, taken)
+
+    def _attach(self, plat, taken):
+        """platoons of other units inside battle groups: the ones asked for with "attach", then for every artillery unit one observer
+        in a battle group that may call on it, as in the game's own operations, so that its guns take part"""
+        groups = [(q, info['f'], [q.get(k)[2:] for k in ('pool', 'pool2', 'pool3', 'pool4') if q.get(k)]) for q, info in self.act if is_group(q)]
+        seen, kept = collections.Counter(), set()
+        unit = {p.name: o for o, m in self.made.items() for p in m['members']}
+
+        def spare(q, f):
+            """the row of a full battle group to give up: a second observer of a unit, else a scout platoon lent by another unit"""
+            riding = collections.Counter(unit.get(r[0][1]) for g, _, _ in groups for r in g.kid('slots').rows
+                                         if r[0][1] in plat and unfcc(plat[r[0][1]].get('real_type')) == 'CTRL')
+            best = None
+            for r in q.kid('slots').rows:
+                p = plat.get(r[0][1])
+                if p is None or p.name in kept or unfcc(r[1][1]) != 'SCT':
+                    continue
+                kind, home = unfcc(p.get('real_type')), unit[p.name]
+                rank = 0 if kind == 'CTRL' and riding[home] > 1 else 1 if kind == 'SCT' and home != f['id'] else None
+                if rank is not None and (best is None or rank < best[0]):
+                    best = (rank, r)
+            return best and best[1]
+
+        def ride(q, f, p):
+            kind = unfcc(p.get('real_type'))
+            rows = q.kid('slots').rows
+            r = next((r for r in rows if not r[0][1] and kind in SLOT[unfcc(r[1][1])]), None)
+            if r is None:
+                if len(rows) < 8:
+                    r = [None, None]
+                    rows.append(r)
+                else:
+                    r = spare(q, f)
+                    if r is None:
+                        return False
+                    taken.discard(r[0][1])
+                r[1] = cell(P.K_UINT, fcc('SCT' if kind == 'CTRL' else kind))
+            r[0] = cell(P.K_STR, p.name)
+            taken.add(p.name)
+            kept.add(p.name)
+            return True
+
+        def free(o, kinds):
+            return [p for p in self.made[o]['members'] if p.name in plat and p.name not in taken and unfcc(p.get('real_type')) in kinds] if o in self.made else []
+        for q, f, _ in groups:
+            k = seen[f['id']]
+            seen[f['id']] += 1
+            for o in f['groups'][k].get('attach', []):
+                got = free(o, ('SUP', 'SUPM', 'STR', 'UNI')) or free(o, ('CTRL', 'SCT'))
+                if not got:
+                    raise OpError(f'{q.name}: {o} has no platoon left to attach')
+                if not ride(q, f, got[0]):
+                    raise OpError(f'{q.name}: no room for a platoon of {o}, a battle group has at most 8; attach fewer')
+        fights = {unit for unit, m in self.made.items() if any(p.name in taken for p in m['members'])}
+        for o in self.made:
+            if o in fights or not free(o, ('CTRL',)):
+                continue
+            for q, f, pools in sorted((g for g in groups if o in g[2]), key=lambda g: sum(bool(r[0][1]) for r in g[0].kid('slots').rows)):
+                if ride(q, f, free(o, ('CTRL',))[0]):
+                    break
 
     # ---- one side's pack
     def side(self, side):
@@ -1324,6 +1430,16 @@ def check_pack(path, squads=None):
         gone = collections.Counter(r[0][1] for a in acts for k in ('pool',) if a.kid(k) for r in a.kid(k).rows if r[0][1] and count(r) and r[0][1] not in squads)
         if gone:
             err(f'{len(gone)} squads are not in the squad tables of the mod: ' + ', '.join(f'{k} ({n} platoons)' for k, n in gone.most_common(8)))
+    called = {a.get(k) for a in acts if is_group(a) for k in ('pool', 'pool2', 'pool3', 'pool4')}
+    over = {f.get('parent') for f in forms.values()}
+    has = {a.get('pool') for a in acts if not is_group(a)}
+    alone = [n for n in forms if n in has and n not in called | over and n not in TOP]
+    if alone:
+        note(f'{len(alone)} formations can be used by nobody, no battle group names them: ' + ', '.join(alone[:12]) + (' ...' if len(alone) > 12 else ''))
+    fights = {r[0][1] for a in acts if is_group(a) for r in a.kid('slots').rows}
+    out_ = sorted({a.get('pool') for a in acts if not is_group(a) and not is_hq(a)} - {a.get('pool') for a in acts if a.name in fights} - over - set(alone) - set(TOP))
+    if out_ and fights:
+        note(f'{len(out_)} formations have no platoon in any battle group, so they do not fight at the start: ' + ', '.join(out_[:12]) + (' ...' if len(out_) > 12 else ''))
     # turns, texts, scripts
     frames = root.kid('frames').table()
     if frames and frames[0][3] != 0:
@@ -1341,7 +1457,7 @@ def check_pack(path, squads=None):
         if f'turn_{t:02d}' not in fns:
             err(f'no script for turn {t}')
     if unended:
-        note(f'the orders of {len(unended)} turns have no end mark ("break"), so they may run on into the next turn: turn ' + ', '.join(map(str, unended[:8])) + (' ...' if len(unended) > 8 else ''))
+        note(f'the orders of {len(unended)} turns have no end mark ("break"); harmless, but the game\'s own have one: turn ' + ', '.join(map(str, unended[:8])) + (' ...' if len(unended) > 8 else ''))
     ring, kinds, lost = {}, collections.Counter(), []
     twin = path.replace('_GER.campack2', '_\0').replace('_RUS.campack2', '_GER.campack2').replace('_\0', '_RUS.campack2')
     known = set()                                   # the script serves both sides; in each pack the player's units are called USER
@@ -1442,17 +1558,25 @@ def check_op(op, g, jobs):
     size = [f['id'] for f in op.forms if f.get('hq') and not f.get('size')]
     if size:
         note(f'{len(size)} formations without a recorded or estimated size: ' + ', '.join(size[:6]) + (' ...' if len(size) > 6 else ''))
+    called = {i for f in op.forms for v in op.pools(f) for i in v}
+    over = {f['parent'] for f in op.forms if f.get('parent')}
+    alone = [f['id'] for f in op.forms if not f['groups'] and not f.get('empty') and f['id'] not in called | over]
+    if alone:
+        note(f'{len(alone)} units can be used by nobody, no battle group may call on them; say in "supports" whom they support: ' + ', '.join(alone))
     stand = [f['id'] for f in op.forms if f.get('stand_in')]
     if stand:
         note(f'{len(stand)} stand-ins to replace when a better template exists: ' + ', '.join(stand))
     for f in op.forms:
         if f['groups'] and not f.get('hq'):
             err(f'{f["id"]}: battle groups but no headquarters position')
-        for s in f.get('support', []):
-            if s not in op.by:
-                err(f'{f["id"]}: support {s} is not in the operation')
-        if len(f.get('support', [])) > (2 if f.get('parent') else 3):
-            err(f'{f["id"]}: a battle group draws from at most four formations, itself and its parent counted')
+        for k in ('support', 'supports', 'attach'):
+            for i in {i for w in [f, *f['groups']] for i in w.get(k, [])}:
+                if i not in op.by:
+                    err(f'{f["id"]}: {k} {i} is not in the operation')
+                elif op.by[i]['side'] != f['side']:
+                    err(f'{f["id"]}: {k} {i} is on the other side')
+        if any(len(v) > 4 for v in op.pools(f)):
+            err(f'{f["id"]}: a battle group calls on at most four formations, itself and its parent counted')
         if not f.get('empty') and not f.get('hq'):
             note(f'{f["id"]}: no headquarters position, so it will not be on the map')
     for t, os_ in op.orders.items():
@@ -1874,6 +1998,19 @@ def battle(path):
         n = g.nodes[j['node']]
         return dict(at=[n['mx'], n['my']], sq=[n['x'], n['y']], where=txt.where(n['mx'], n['my'], 0), ev=ev, path=path[fid, what, k], turn=j['turn'], shift=round(j['shift']),
                     km=round(line_dist((n['mx'], n['my']), op.front) / 1000, 1) if j['turn'] == 1 else None)
+    calls = {f['id']: op.pools(f) for f in op.forms}
+    helps = lambda i: [two(op.by[q].get('short') or op.by[q]['name'])[0] for q, v in calls.items() if q != i and any(i in x for x in v)]
+    label = lambda i: two(op.by[i]['name'])[0]
+    links = {f['id']: set() for f in op.forms}                  # support links, both ways
+    for q, v in calls.items():
+        up, i = {q}, q
+        while op.by.get(i, {}).get('parent'):
+            i = op.by[i]['parent']
+            up.add(i)
+        for i in {i for x in v for i in x if i in links} - up:
+            links[q].add(i)
+            links[i].add(q)
+    links = {k: sorted(v) for k, v in links.items()}
     path = walk(op, {i: (g.nodes[j['node']]['mx'], g.nodes[j['node']]['my'], j['turn']) for i, j in spot.items() if 'node' in j})
     forms = []
     for f in op.forms:
@@ -1884,11 +2021,11 @@ def battle(path):
             at = stand(f['id'], 'group', k, w.get('evidence'))
             if at:
                 m, have = contents([plat[r[0][1]] for r in group[f['id']][k].kid('slots').rows if r[0][1] in plat])
-                gs.append(dict(at, has=([f'{m} squads'] if m else []) + have))
+                gs.append(dict(at, calls=[label(i) for i in calls[f['id']][k][1:]], has=([f'{m} squads'] if m else []) + have))
         nm = two(f['name'])[0]
-        forms.append(dict(id=f['id'], side=f['side'], name=nm, short=two(f.get('short') or f['name'])[0], up=two(op.by[f['parent']]['name'])[0] if f.get('parent') else '',
+        forms.append(dict(id=f['id'], parent=f.get('parent') or '', links=links[f['id']], side=f['side'], name=nm, short=two(f.get('short') or f['name'])[0], up=two(op.by[f['parent']]['name'])[0] if f.get('parent') else '',
                           kind='tank' if f.get('arm') == 'tank' else 'artillery' if f.get('level') == 'artillery' else 'foot', size=f.get('size', ''),
-                          stand=f.get('stand_in', ''), game=f'{len(mem)} platoons, {men} squads' if mem else 'name only', arms=arms,
+                          stand=f.get('stand_in', ''), game=f'{len(mem)} platoons, {men} squads' if mem else 'name only', arms=arms, helps=helps(f['id']),
                           hq=stand(f['id'], 'hq', 0, f.get('hq_evidence')), groups=gs))
     text = op.d.get('text', {})
     clock = lambda t: f'{op.clock(t).day} {MONTH[op.clock(t).month][0]}, {op.clock(t):%H:%M}'

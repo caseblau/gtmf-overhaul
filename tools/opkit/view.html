@@ -57,6 +57,14 @@ let D=ALL[0],by={},turn=1,sel=null,v={x:0,y:0,w:D.W,h:D.H};
 const state=t=>{const k=Object.keys(D.fronts).map(Number).filter(k=>k<=t).sort((a,b)=>b-a)[0];return{from:k||1,...(D.fronts[k]||{front:[D.front],ground:[D.ground],news:[]})}};
 const Y=y=>D.H-y,P=l=>l.map((p,i)=>(i?'L':'M')+p[0]+' '+Y(p[1])).join('');
 // where a unit stands on a turn (worked out by opkit): its start place, then the goals of its orders, kept on its own side of the front
+// what lights up with a unit: its division (or, for a higher headquarters, everything below it) and the support units linked to any of them
+let hov=null;
+function kin(id){
+  if(!by[id])return null;const kids={},set=new Set();for(const f of D.forms)if(f.parent)(kids[f.parent]=kids[f.parent]||[]).push(f.id);
+  const add=i=>{if(set.has(i))return;set.add(i);(kids[i]||[]).forEach(add)};add(kids[id]?id:by[id].parent||id);
+  for(const f of D.forms)if(!set.has(f.id)&&f.links.some(i=>set.has(i)))set.add('+'+f.id);
+  return new Set([...set].map(i=>i.replace('+','')).concat(by[id].links));
+}
 function units(t){
   const out=[];
   for(const f of D.forms)for(const [hq,list] of [[1,f.hq?[f.hq]:[]],[0,f.groups]])list.forEach((b,k)=>{const p=b.path[t-1];
@@ -79,7 +87,7 @@ function ground(){
   $('ground').innerHTML=s;
 }
 function over(){
-  const box=svg.getBoundingClientRect(),k=Math.max(v.w/box.width,v.h/box.height)||1,z=Math.min(1.5,Math.max(.62,16/k*.62+.38)),q=k*z;   // metres in a pixel, symbol scale
+  const lit=hov||sel,fam=lit&&kin(lit),box=svg.getBoundingClientRect(),k=Math.max(v.w/box.width,v.h/box.height)||1,z=Math.min(1.5,Math.max(.62,16/k*.62+.38)),q=k*z;   // metres in a pixel, symbol scale
   let s='';const st=state(turn),known=st.from===turn;
   s+=`<path d="${st.front.map(P).join('')}" fill="none" stroke="#1d1b16" stroke-width="${known?3.5:2}" ${known?'':'stroke-dasharray="9 7"'} stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   const U=units(turn),boxes=[],names=$('l_name').checked,text=[];
@@ -90,16 +98,16 @@ function over(){
   if($('l_arrow').checked)for(const [kind,id,x,y] of D.orders[turn]||[]){
     const g=U.filter(u=>u.f.id===id&&!u.hq);if(!g.length)continue;const a=g.reduce((m,u)=>Math.hypot(u.x-x,u.y-y)<Math.hypot(m.x-x,m.y-y)?u:m);
     const d=Math.hypot(x-a.x,y-a.y);if(d<350)continue;const c=COL[a.f.side],mx=(a.x+x)/2+(y-a.y)*.1,my=(a.y+y)/2-(x-a.x)*.1,an=Math.atan2(-(y-my),x-mx),r=15*q,ey=Y(y);
-    const bx=x-Math.cos(an)*r*.8,byy=ey-Math.sin(an)*r*.8,o=sel&&sel!==id?.25:1;
+    const bx=x-Math.cos(an)*r*.8,byy=ey-Math.sin(an)*r*.8,o=fam&&!fam.has(id)?.2:1;
     s+=`<g opacity="${o}"><path d="M${a.x} ${Y(a.y)}Q${mx} ${Y(my)} ${bx} ${byy}" fill="none" stroke="${c}" stroke-width="${4*q}" ${kind==='move'?`stroke-dasharray="${9*q} ${6*q}"`:''}/><path d="M${x} ${ey}L${x-Math.cos(an-.45)*r} ${ey-Math.sin(an-.45)*r}L${x-Math.cos(an+.45)*r} ${ey-Math.sin(an+.45)*r}Z" fill="${c}"/></g>`}
   const show=U.filter(u=>!u.hq||$('l_hq').checked);
   for(const u of show){const w=13*q,h=9*q;boxes.push([u.x-w,Y(u.y)-h,u.x+w,Y(u.y)+h])}
   for(const p of D.places){const x=p.at[0],y=Y(p.at[1]);
     if(p.value)s+=`<circle cx="${x}" cy="${y}" r="${6*q}" fill="#d9a21b" stroke="#fff" stroke-width="${1.5*k}"><title>${esc(p.name)}: key point, worth ${p.value}</title></circle>`;
     put(x,y,p.name,p.value?15:13,'#3a3222',p.value?700:500,[[0,-17*k],[0,17*k],[46*k,0],[-46*k,0]],p.value,1)}
-  for(const u of show){const w=12*q,h=8*q,c=COL[u.f.side],x=u.x,y=Y(u.y),fill=u.hq?'#fff':c,ink=u.hq?c:'#fff',on=sel===u.f.id,o=sel&&!on?.3:1,sw=1.7*q;
+  for(const u of show){const w=12*q,h=8*q,c=COL[u.f.side],x=u.x,y=Y(u.y),fill=u.hq?'#fff':c,ink=u.hq?c:'#fff',on=lit===u.f.id,near=!on&&fam&&fam.has(u.f.id),o=fam&&!on&&!near?.25:1,sw=1.7*q;
     let m=u.f.kind==='tank'?`<ellipse cx="${x}" cy="${y}" rx="${w*.58}" ry="${h*.5}" fill="none" stroke="${ink}" stroke-width="${sw}"/>`:u.f.kind==='artillery'?`<circle cx="${x}" cy="${y}" r="${h*.4}" fill="${ink}"/>`:`<path d="M${x-w} ${y-h}L${x+w} ${y+h}M${x-w} ${y+h}L${x+w} ${y-h}" stroke="${ink}" stroke-width="${sw}"/>`;
-    s+=`<g class="u" data-id="${esc(u.f.id)}" opacity="${o}">${u.hq?`<path d="M${x-w} ${y}V${y+h*2.1}" stroke="${c}" stroke-width="${sw}"/>`:''}<rect x="${x-w}" y="${y-h}" width="${2*w}" height="${2*h}" fill="${fill}" stroke="${on?'#e0a100':u.hq?c:'#fff'}" stroke-width="${on?3*q:u.hq?sw:1*q}"/>${m}${$('l_est').checked&&(u.moved||u.ev!=='R'&&u.ev!=='V')?`<circle cx="${x+w}" cy="${y-h}" r="${6*q}" fill="#e0a100"/><text x="${x+w}" y="${y-h}" font-size="${10*q}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#23211b">?</text>`:''}<title>${esc(u.f.name)}${u.hq?', headquarters':', battle group '+(u.k+1)}</title></g>`;
+    s+=`<g class="u" data-id="${esc(u.f.id)}" opacity="${o}">${u.hq?`<path d="M${x-w} ${y}V${y+h*2.1}" stroke="${c}" stroke-width="${sw}"/>`:''}<rect x="${x-w}" y="${y-h}" width="${2*w}" height="${2*h}" fill="${fill}" stroke="${on||near?'#e0a100':u.hq?c:'#fff'}" stroke-width="${on?4*q:near?2*q:u.hq?sw:1*q}"/>${m}${$('l_est').checked&&(u.moved||u.ev!=='R'&&u.ev!=='V')?`<circle cx="${x+w}" cy="${y-h}" r="${6*q}" fill="#e0a100"/><text x="${x+w}" y="${y-h}" font-size="${10*q}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#23211b">?</text>`:''}<title>${esc(u.f.name)}${u.hq?', headquarters':', battle group '+(u.k+1)}</title></g>`;
     if(names)put(x,y,u.f.short,12,c,600,[[0,h+(u.hq?14:9)*k],[0,-h-9*k],[w+(u.f.short.length*3.6+5)*k,0],[-w-(u.f.short.length*3.6+5)*k,0]],on||k<11,o)}
   $('over').innerHTML=s+text.join('');
 }
@@ -109,8 +117,8 @@ function side(){
   if(sel){const f=by[sel],od=Object.entries(D.orders).flatMap(([t,l])=>l.filter(o=>o[1]===sel).map(o=>`Turn ${t}, ${esc(D.clocks[t-1])}: ${o[0]} towards ${esc(D.goals[t+':'+o[2]+':'+o[3]])}`));
     $('side').innerHTML=`<button id="back">◀ All units</button><h2 class="${f.side}" style="margin-top:12px">${esc(f.name)}</h2><p class="dim">${SIDE[f.side]}${f.up?', part of '+esc(f.up):''}</p>
     <dl><dt>Records say</dt><dd>${f.size?esc(f.size):'<span class="dim">size not filled in</span>'}</dd><dt>In the game</dt><dd>${esc(f.game)}${f.arms.length?list(f.arms.map(esc)):''}</dd>
-    ${f.hq?`<dt>Headquarters</dt><dd>${where(f.hq)}<br><span class="dim">${EV[f.hq.ev]||'no evidence given'}${f.hq.km!=null?`, ${f.hq.km} km from the front`:''}${f.hq.turn>1?', arrives turn '+f.hq.turn:''}</span></dd>`:''}${f.stand?`<dt>Stand-in</dt><dd>${esc(f.stand)}</dd>`:''}</dl>
-    ${f.groups.map((b,k)=>`<h3>Battle group ${k+1}</h3><p>${where(b)}<br><span class="dim">${EV[b.ev]||'no evidence given'}${b.turn>1?', arrives turn '+b.turn:''}${b.shift>250?`, drawn ${b.shift} m from its position`:''}</span></p>${list(b.has.map(esc))}`).join('')}
+    ${f.hq?`<dt>Headquarters</dt><dd>${where(f.hq)}<br><span class="dim">${EV[f.hq.ev]||'no evidence given'}${f.hq.km!=null?`, ${f.hq.km} km from the front`:''}${f.hq.turn>1?', arrives turn '+f.hq.turn:''}</span></dd>`:''}${f.helps.length&&!f.groups.length?`<dt>Can be called on by</dt><dd>${esc(f.helps.join(', '))}</dd>`:''}${f.stand?`<dt>Stand-in</dt><dd>${esc(f.stand)}</dd>`:''}</dl>
+    ${f.groups.map((b,k)=>`<h3>Battle group ${k+1}</h3><p>${where(b)}<br><span class="dim">${EV[b.ev]||'no evidence given'}${b.turn>1?', arrives turn '+b.turn:''}${b.shift>250?`, drawn ${b.shift} m from its position`:''}</span></p>${list(b.has.map(esc))}${b.calls.length?`<p class="dim">Can call on: ${esc(b.calls.join(', '))}</p>`:''}`).join('')}
     ${od.length?`<h3>Orders</h3>${list(od)}`:''}`;
     $('back').onclick=()=>pick(null);return}
   const here=new Set(units(turn).map(u=>u.f.id));
@@ -140,6 +148,9 @@ svg.addEventListener('pointermove',e=>{const o=pts.get(e.pointerId);if(!o)return
   pts.set(e.pointerId,[e.clientX,e.clientY]);
   if(pts.size===2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(last)zoom(last/d,...at({clientX:(a[0]+b[0])/2,clientY:(a[1]+b[1])/2}));last=d;moved=99}});
 const up=e=>{if(!pts.delete(e.pointerId))return;last=0;if(moved<5&&e.type==='pointerup'){const t=document.elementsFromPoint(e.clientX,e.clientY).map(n=>n.closest&&n.closest('g.u')).find(Boolean);pick(t?t.dataset.id:null)}};
+const over_=e=>{if(e.pointerType==='touch'||pts.size)return;const t=e.target.closest&&e.target.closest('g.u'),id=t?t.dataset.id:null;if(id!==hov){hov=id;over()}};
+svg.addEventListener('pointerover',over_);svg.addEventListener('pointerleave',()=>{if(hov){hov=null;over()}});
+$('side').addEventListener('pointerover',e=>{if(e.pointerType==='touch')return;const b=e.target.closest('.unit'),id=b?b.dataset.id:null;if(id!==hov){hov=id;over()}});$('side').addEventListener('pointerleave',()=>{if(hov){hov=null;over()}});
 svg.addEventListener('pointerup',up);svg.addEventListener('pointercancel',up);
 $('side').addEventListener('click',e=>{const b=e.target.closest('.unit');if(b)pick(b.dataset.id)});
 $('in').onclick=()=>zoom(1/1.5);$('out').onclick=()=>zoom(1.5);$('fit').onclick=fit;
@@ -147,7 +158,7 @@ $('prev').onclick=()=>go(turn-1);$('next').onclick=()=>go(turn+1);$('turn').onin
 for(const i of ['l_hq','l_arrow','l_name','l_est'])$(i).onchange=over;for(const i of ['l_line','l_node'])$(i).onchange=ground;
 addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape')pick(null)});
 new ResizeObserver(()=>over()).observe(M);
-function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=null;turn=1;$('which').value=D.key;$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
+function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=hov=null;turn=1;$('which').value=D.key;$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
 $('title').hidden=!($('which').hidden=ALL.length<2);{const o=b=>`<option value="${esc(b.key)}">${esc(b.title)}</option>`,c=[...new Set(ALL.map(b=>b.camp))];$('which').innerHTML=c.map(k=>{const v=ALL.filter(b=>b.camp===k).map(o).join('');return k?`<optgroup label="${esc(k)}">${v}</optgroup>`:v}).join('')}
 $('which').onchange=e=>{location.hash=e.target.value};addEventListener('hashchange',load);load();
 </script></body></html>

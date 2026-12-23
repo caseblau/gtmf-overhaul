@@ -74,7 +74,9 @@ On later turns the map page shows units at the goals of their orders, kept on th
 | `arm` | `"tank"` for the tank symbol |
 | `hq`, `turn` | headquarters position, turn of arrival (1 = there from the start) |
 | `groups` | battle groups: `at`, `turn`, `name`, `evidence` |
-| `support` | up to two formations (three without a parent) whose platoons may join its battle groups |
+| `supports` | on a support unit (artillery, anti-tank, mortars, rockets, Flak, engineers): the formations it supports, `["ra_100grr", "ra_35grd"]`. A division stands for all its regiments. The unit stays whole and every battle group of those formations may call on it |
+| `support` | the same from the other end: units this formation may call on. Also on a single entry of `groups`, for that battle group only |
+| `attach` | on an entry of `groups`: support units that send one platoon into this battle group, `["ra_550atr"]`; name a unit twice for two platoons |
 | `size` | what the records say, for example `"1046 men, 7 Aug"`; for the unit list |
 | `stand_in` | what is wrong with the template, if it only comes close |
 | `hq_evidence` | as `evidence` |
@@ -95,6 +97,8 @@ On later turns the map page shows units at the goals of their orders, kept on th
 * A headquarters in front of all its battle groups is an error; in front of some of them a note. So is one nearer the front than usual: regiment about 2 km, division 3.5 km, artillery 4 km.
 * Battle groups of two formations should not be mixed.
 * Every position has its evidence, every formation a size, every turn a briefing (notes).
+* A battle group may call on four formations: its own, its parent and two more (three if the parent is only a name). One support unit may serve any number of battle groups, also of several divisions. A formation with more support has it shared out over its battle groups. A support unit that nobody may call on is a note.
+* Support units fight as much as the others. Anti-tank, self-propelled, Flak and engineer units get battle groups of their own (`groups`; one for each company with a command platoon, the tool makes them if the template has none), or send platoons into others (`attach`). Artillery, mortar and rocket units that consist of observers fight through them: the tool puts at least one observer into a battle group that may call on the unit. A unit with no platoon in any battle group is a note.
 * Key points lie at least 1500 m apart (a note).
 
 * The computer's formations attack only on the turns they have an attack order, defend from the turn after, and hold otherwise.
@@ -123,6 +127,7 @@ No pack made with this tool has been played in the game yet.
 - `squads` lists the squads the mod has (first column). A pack with an unknown squad is not written. `check x.campack2 --squads FILE` does the same for a finished pack.
 
 ## Learned from the game's own ten operations
+- 30 July: nearly every battle group names four formations. Howitzer regiments never have a battle group of their own, their observers ride in the battle groups of up to six others. Anti-tank, assault gun and tank destroyer units have one to three battle groups of their own, and send single platoons into infantry battle groups.
 - Places in an inner square: two everywhere in six packs (17 July with other rules, 30 July, 30 October), three or four in the other four (17 July, 28 August).
 - Units come in from the outer ring of squares, and no way leads back out: an inner node does not list its links to the ring. Packs are written that way.
 - No attack of the game aims at the outer ring, and no key point lies there. `check` notes ours.
