@@ -1587,29 +1587,20 @@ def check_op(op, g, jobs):
     if not op.land:
         note('no ground.json: units are not checked against water, marsh, woods and buildings (see `opkit.py ground`)')
     # an attack ordered at a square with no enemy in it, while one stands in the square beside it, starts a fight no neighbour can join
-    start = {}
+    # checked on the first turn only, when every place is known
+    stand = collections.defaultdict(set)
     for j in jobs:
-        if 'node' in j:
-            start.setdefault(j['f']['id'], []).append((g.nodes[j['node']]['x'], g.nodes[j['node']]['y'], j['turn']))
-    first = {}
-    for t in sorted(op.orders):
-        for o in op.orders[t]:
-            first.setdefault(o[1], t)
+        if 'node' in j and j['turn'] == 1:
+            stand[j['f']['side']].add((g.nodes[j['node']]['x'], g.nodes[j['node']]['y']))
     beside = []
-    for t in sorted(op.orders):
-        for o in op.orders[t]:
-            if o[0] != 'attack' or o[1] not in op.by or not (0 <= o[2] < op.W and 0 <= o[3] < op.H):
-                continue
-            goal, foe = (int(o[2] // SQ), int((op.H - o[3]) // SQ)), op.by[o[1]]['side']
-            still = [(q[0], q[1]) for i, v in start.items() if op.by[i]['side'] != foe and first.get(i, 99) >= t for q in v if q[2] <= t]
-            moved = any(op.by[i]['side'] != foe and first.get(i, 99) < t for i in start)
-            if goal not in still and any(max(abs(q[0] - goal[0]), abs(q[1] - goal[1])) == 1 for q in still) and (t == 1 or not moved or
-                    not any(u[0] == 'attack' or u[0] == 'move' for v in (op.orders.get(k, []) for k in range(1, t)) for u in v
-                            if u[1] in op.by and op.by[u[1]]['side'] != foe and (int(u[2] // SQ), int((op.H - u[3]) // SQ)) == goal)):
-                beside.append(f'turn {t} {o[1]}')
+    for o in op.orders.get(1, []):
+        if o[0] == 'attack' and o[1] in op.by and 0 <= o[2] < op.W and 0 <= o[3] < op.H:
+            goal, foes = (int(o[2] // SQ), int((op.H - o[3]) // SQ)), stand['GER' if op.by[o[1]]['side'] == 'USSR' else 'USSR']
+            if goal not in foes and any(max(abs(q[0] - goal[0]), abs(q[1] - goal[1])) == 1 for q in foes):
+                beside.append(f'{o[1]} (square {goal[0] + 1}/{goal[1] + 1})')
     if beside:
-        note(f'{len(beside)} attacks aim at a square with no enemy in it while one stands in the next square; aim at the enemy\'s own square, or no neighbour can join: ' +
-             ', '.join(beside[:8]) + (' ...' if len(beside) > 8 else ''))
+        note(f'{len(beside)} attacks of turn 1 aim at a square with no enemy in it while one stands in the next square; aim at the enemy\'s own square, '
+             'or the fight may start alone (from the game\'s program, not seen in play): ' + ', '.join(beside))
     if unmarked:
         note(f'{len(unmarked)} positions without evidence (R recorded, V village or sector, E estimate): ' + ', '.join(unmarked[:6]) +
              (' ...' if len(unmarked) > 6 else ''))
