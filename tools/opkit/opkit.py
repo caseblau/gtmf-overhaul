@@ -1584,6 +1584,7 @@ def check_pack(path, squads=None):
 
 EVIDENCE = {'R', 'V', 'E'}
 HQ_BACK = {'regiment': 1500, 'artillery': 3500, 'division': 2500}
+SPLIT = {'regiment': 1700, 'artillery': 1700, 'battalion': 800}       # how far a battle group may stand from the nearest other of its unit; 1700 lets places in neighbouring squares count as together
 
 
 def check_op(op, g, jobs):
@@ -1682,6 +1683,21 @@ def check_op(op, g, jobs):
                 err(f'{fid}: the headquarters stands in front of its battle groups ({mine:.0f} m from the front, they {min(own):.0f} m)')
             elif mine < statistics.median(own):
                 note(f'{fid}: the headquarters stands in front of some of its battle groups')
+    # groups of one unit stand together: a regiment within 1500 m, a battalion within 800 m, unless the file says why not (`apart`)
+    split = collections.defaultdict(list)
+    for j in jobs:
+        if j['what'] == 'group' and j['turn'] == 1 and 'node' in j:
+            split[j['f']['id']].append((j['k'], (g.nodes[j['node']]['mx'], g.nodes[j['node']]['my'])))
+    for fid, l in split.items():
+        f = op.by[fid]
+        far = SPLIT.get(f.get('level', 'regiment'))
+        if far is None or len(l) < 2:
+            continue
+        lone = [(k, min(math.dist(q, r) for k2, r in l if k2 != k)) for k, q in l]
+        lone = [f'group {k + 1} stands {d:.0f} m from the nearest other' for k, d in lone if d > far and not f['groups'][k].get('apart')]
+        if lone:
+            note(f'{fid}: split up, ' + ', '.join(lone) + f'; groups of one {f.get("level", "regiment") if f.get("level") == "battalion" else "regiment"} belong within {far} m. '
+                 'Move it, or give the group "apart" with the recorded reason')
     line = [fid for fid, a in at.items() if len(a['group']) > 1 and op.by[fid].get('arm') != 'tank']
     for x, y in itertools.combinations(line, 2):
         if op.by[x]['side'] != op.by[y]['side']:
