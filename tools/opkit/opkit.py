@@ -775,9 +775,14 @@ class Build:
         key = ('op_' + q.name)[:31]
         q.set('name', key)
         out = []
+        own = tp.T['eng'].get('op_' + f['from'].split(':')[-1][2:], [''])[0]
+        # observers and sappers of another unit that serve in this formation keep that unit's name, as in the game's own packs
+        guest = re.search(r'_fo_\w+_\d+$|_sb_', p.name) and own and ', ' in tp.T['eng'][old][0] and tp.T['eng'][old][0].split(', ')[0] != own
         for l, nm in zip(('eng', 'rus'), names):
             v = list(tp.T[l].get(old, tp.T['eng'][old]))
-            if len(v) > 1:
+            if guest:
+                pass
+            elif len(v) > 1:
                 v = [v[0], nm]
             elif ', ' in v[0]:
                 v = [f'{nm}, {v[0].split(", ", 1)[1]}']
