@@ -48,7 +48,7 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `defences` | trenches and works to compare with the units: `name`, `side`, `date`, `line`. Shown on the preview, not put in the game. An error if not recorded within three days of the start |
 | `places` | `name`, `at`, `kind` (`village`, `hamlet`, `height`), `value` (key point worth), `main` |
 | `formations` | see below |
-| `orders` | `{"3": [["attack", "formation id", x, y]]}`; `attack` or `move`. Drawn on the sketches and followed by the computer |
+| `orders` | `{"3": [["attack", "formation id", x, y]]}`; `attack`, `move` or `recon` (scouts: goes there but keeps out of battles). Drawn on the sketches and followed by the computer. Give `attack` only for a real assault on ground the enemy holds |
 | `text` | `title`, `chapter`, `forces`, `background` and `briefings` (`{"1": {"GER": ["...", "..."]}}`); turns without a text get one made from the orders |
 | `max_shift` | how far in metres a unit may stand from its position before it is reported, 700 |
 
@@ -58,7 +58,7 @@ The end-of-turn text says "Historically" followed by the orders, so orders shoul
 
 `fronts` starts from `german_ground` and moves the front with what happened, in order of time. It writes `fronts.json` beside the operation file. If that file is there, the sketches and the map page use it and `front_by_turn` is ignored. Run it again after changing a source.
 
-* `gains.json`: `[{"time": "1944-08-08 23:30", "side": "GER", "at": [10544, 6734], "radius": 550, "name": "Michalow", "source": "corps report"}]`. The side takes the ground within `radius` metres and the way there from its own ground. Pockets a few hundred metres wide between two gains are closed. Record every place that changes hands, both ways. Use the clock of `start`.
+* `gains.json`: `[{"time": "1944-08-08 23:30", "side": "GER", "at": [10544, 6734], "radius": 550, "name": "Michalow", "source": "corps report"}]`. The side takes the ground within `radius` metres and the way there from its own ground. Pockets a few hundred metres wide between two gains are closed. A place in the file that the other side took earlier, or that this side takes only later, is not swept along with a gain nearby. Record every place that changes hands, both ways. Use the clock of `start`.
 * A CSV with the columns `date, part, order, lat_wgs84, lon_wgs84, source`: pieces of front line read from maps. Each moves the front within 700 m of it. A date without an hour counts as 20:00.
 
 On later turns the map page shows units at the goals of their orders, kept on their own side of the front. That is worked out, not recorded.
@@ -96,6 +96,9 @@ On later turns the map page shows units at the goals of their orders, kept on th
 * Battle groups of two formations should not be mixed.
 * Every position has its evidence, every formation a size, every turn a briefing (notes).
 * Key points lie at least 1500 m apart (a note).
+
+* The computer's formations attack only on the turns they have an attack order, defend from the turn after, and hold otherwise.
+* In a finished pack: units on one place, units cut off from the map, arrivals or aircraft after the last turn, empty battle groups, orders that reach no unit, unknown squads and the player's formations with platoons under the computer are errors. Lone battle groups at the first contacts, many arrivals on the last three turns, aircraft all on one turn, formations with the same name, attacks on own ground or on the outer ring and turns without an end mark are notes.
 
 Positions are taken as given and moved only to the nearest free place. Battles start where battle groups of both sides are neighbours. The build says how many are at the start and how many are within one move.
 

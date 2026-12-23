@@ -778,15 +778,21 @@ class Build:
         root.kid('frames').rows = [[cell(P.K_STR, f'brief_{t:02d}'), cell(P.K_STR, w[t - 1]), cell(P.K_STR, w[t])] +
                                    [cell(P.K_UINT, v) for v in ((op.clock(t).date() - op.start.date()).days, t - 1, 0, 0)]
                                    for t in range(1, op.turns + 1)]
-        # the computer's side holds until ordered, and defends where it stands after its last order
+        # posture of the computer's side
         rows = []
         for f in op.forms:
             if f['side'] != foe or f.get('empty'):
                 continue
             a, sd = self.ai['p_' + f['id']], fcc(SIDES[foe][1])
-            rows.append(('HOLD', a, 1, sd))
-            on = sorted(t for t, os_ in op.orders.items() if any(o[1] == f['id'] for o in os_))
-            rows += [('DEF', a, t + 1, sd) for t in on if t + 1 not in on and t + 1 <= op.turns]
+            # a formation goes over to the attack on the turns it has attack orders and defends what it holds from the turn after
+            given = {t: {o[0] for o in os_ if o[1] == f['id']} for t, os_ in op.orders.items()}
+            state = None
+            for t in range(1, op.turns + 1):
+                now = given.get(t)
+                want = 'ATAK' if now and 'attack' in now else 'HOLD' if state is None or now else state if state == 'HOLD' and not given.get(t - 1) else 'DEF'
+                if want != state:
+                    rows.append((want, a, t, sd))
+                    state = want
         root.kid('ai_orders').rows = [[cell(P.K_ARR, fcc(k)), cell(P.K_ARR, (a, t, sd))] for k, a, t, sd in rows]
         Texts(op).fill(side, say)
         keep = {}
@@ -811,7 +817,8 @@ class Build:
 
 # ================================================================ briefings
 class Texts:
-    VERB = {'attack': ('attack towards', 'атака, направление:'), 'move': ('move to', 'выдвижение в район:')}
+    VERB = {'attack': ('attack towards', 'атака, направление:'), 'move': ('move to', 'выдвижение в район:'),
+            'recon': ('scout towards', 'разведка, направление:')}
     WIND = [('east', 'к востоку'), ('north-east', 'к северо-востоку'), ('north', 'к северу'), ('north-west', 'к северо-западу'),
             ('west', 'к западу'), ('south-west', 'к юго-западу'), ('south', 'к югу'), ('south-east', 'к юго-востоку')]
 
@@ -836,7 +843,7 @@ class Texts:
         for kind, fid, x, y in self.op.orders.get(t, []):
             f = self.op.by[fid]
             if f['side'] == side:
-                got.setdefault((kind if kind == 'move' else 'attack', self.where(x, y, l)), []).append(two(f['name'])[l])
+                got.setdefault((kind, self.where(x, y, l)), []).append(two(f['name'])[l])
         return [f'{", ".join(v)} - {self.VERB[k][l]} {w}' for (k, w), v in got.items()]
 
     def when(self, t, l):
@@ -992,8 +999,8 @@ class Script:
         fn['at_end'] = [i('log', (2, 'at_end()')), i('dump'), i('break')]
         fn['turn_any'] = [i('log', (2, 'turn_any()')), i('break')]
         for t in range(1, op.turns + 1):
-            rows = [i('order', (2, 'move' if k == 'move' else 'attack'), (2, unfcc(self.ai['p_' + f])), (3, int(x // SQ)), (3, int((op.H - y) // SQ)))
-                    for k, f, x, y in op.orders.get(t, [])]       # 'recon' keeps the computer out of battles, so it is given as an attack
+            rows = [i('order', (2, k), (2, unfcc(self.ai['p_' + f])), (3, int(x // SQ)), (3, int((op.H - y) // SQ)))
+                    for k, f, x, y in op.orders.get(t, [])]
             fn[f'turn_{t:02d}'] = [i('log', (2, f'turn_{t:02d}()')), *rows, i('break')]
         start, pos = {}, 0
         for k, v in fn.items():
@@ -1032,7 +1039,7 @@ def read_script(b):
     strs = [b[h[10] + o:h[10] + o + l].decode('cp1251') for o, l in (struct.unpack_from('<HH', b, h[10] + 4 * i) for i in range(h[11]))]
     names = strs[h[1]:h[2]]
     start = dict(zip(names, struct.unpack_from(f'<{h[5]}I', b, h[4])))
-    orders = []
+    orders, unended = [], []
     ends = sorted(start.values()) + [h[7]]
     for n, s in start.items():
         if re.match(r'turn_\d+$', n):
@@ -1041,7 +1048,9 @@ def read_script(b):
                 if strs[h[2] + o] == 'order':
                     v = struct.unpack_from('<4I', b, h[8] + h[9] + 4 * a)
                     orders.append((int(n[5:]), strs[v[0]], strs[v[1]], v[2], v[3]))
-    return names, orders
+            if strs[h[2] + o] not in ('break', 'ret'):
+                unended.append(int(n[5:]))
+    return names, orders, sorted(unended)
 
 
 # ================================================================ checks
@@ -1086,13 +1095,15 @@ def check_pack(path, squads=None):
         if frozenset(l[:2]) in seen:
             err(f'link {k} is there twice')
         seen.add(frozenset(l[:2]))
-    out_links = 0
+    out_links, bad = 0, []
     for i, n in enumerate(nodes):
         ids = [v for c in n[5:] for v in c if v >= 0]
         if len(ids) != n[0][2] or any(k >= len(links) or i not in links[k][0][:2] for k in ids):
-            err(f'node {i}: its list of links is wrong')
+            bad.append(i)
         elif not n[0][3]:
             out_links += any(nodes[sum(links[k][0][:2]) - i][0][3] for k in ids)
+    if bad:
+        err(f'{len(bad)} nodes have a wrong list of links: ' + ', '.join(map(str, bad[:8])) + (' ...' if len(bad) > 8 else ''))
     if out_links:
         note(f'{out_links} inner nodes have a way out to the map edge squares; in the game\'s own operations units only come in from there')
     if links and not any(l[0][3] == ROAD for l in links):
@@ -1118,14 +1129,23 @@ def check_pack(path, squads=None):
         if t[0] > 1 and not n[0][3]:
             err(f'{a.name}: arrives on turn {t[0]}, but not on a map edge square')
         if t[0] > turns:
-            note(f'{a.name}: arrives after the last turn')
+            err(f'{a.name}: arrives on turn {t[0]}, but the operation ends with turn {turns}')
     for i, n in enumerate(nodes):
         who = [u for u in n[2] if u > 0]
         if len(who) > 1:
-            note(f'node {i}: {len(who)} units on one node; the game\'s own operations never do this')
+            err(f'node {i}: {len(who)} units on one spot, ' + ', '.join(by_uid[u].name for u in who if u in by_uid) + '; only one can fight, and opening the operation can crash')
         for u in who:
             if u not in pos or pos[u][0][3] != i:
                 err(f'node {i} lists unit {u}, which does not stand there')
+    come = sorted(pos[a.get('uid')][1][0] for v in on.values() for a in v if is_group(a) and pos[a.get('uid')][1][0] > 1)
+    last = [t for t in come if t > turns - 3]
+    if last:
+        note(f'{len(last)} of {len(come)} later battle groups arrive on the last three turns')
+    air = sorted(t[0] for u, (p, t) in pos.items() if p[3] < 0 and u in by_uid and unfcc(by_uid[u].get('real_type')) == 'AIR')
+    if air and air[-1] > turns:
+        note(f'{sum(t > turns for t in air)} aircraft units arrive after the last turn')
+    if len(air) > 2 and (air.count(1) > 0.6 * len(air) or air.count(turns) > 0.6 * len(air)):
+        note(f'{air.count(1)} of {len(air)} aircraft units come on turn 1, {air.count(turns)} on the last turn: spread them')
     # battle groups
     slot_of = {}
     placed = {a.name for v in on.values() for a in v}
@@ -1134,6 +1154,7 @@ def check_pack(path, squads=None):
     for a in acts:
         if a.get('uid') in pos and pos[a.get('uid')][0][3] >= 0 and is_hq(a):
             first[a.get('pool')] = min(first.get(a.get('pool'), 99), pos[a.get('uid')][1][0])
+    stray = collections.Counter()
     other, loose = [], []                       # the game's own operations have both, so they load; ours should not
     for a in acts:
         for k in ('pool', 'pool2', 'pool3', 'pool4'):
@@ -1141,11 +1162,23 @@ def check_pack(path, squads=None):
                 err(f'{a.name}: draws from {a.get(k)}, which is not in the operation')
         f = forms.get(a.get('pool'))
         if f and a.get('ai') != f.get('ai') and f.name not in TOP:
-            other.append(a.name)
+            if a.get('side') != user:
+                other.append(a.name)
         if a.get('side') == user and unfcc(a.get('ai')) != 'USER':
-            loose.append(a.name)
+            if f and unfcc(f.get('ai')) == 'USER':
+                stray[f.name] += 1
+            else:
+                loose.append(a.name)
         if is_group(a):
             rs = a.kid('slots').rows
+            if len(rs) > 8:
+                note(f'{a.name}: {len(rs)} slots; the game\'s own battle groups have at most 8')
+            if a.name in placed and not any(r[0][1] for r in rs):
+                err(f'{a.name}: an empty battle group stands on the map')
+            pools = {a.get(k) for k in ('pool', 'pool2', 'pool3', 'pool4')}
+            odd = [r[0][1] for r in rs if r[0][1] in names and names[r[0][1]].get('pool') not in pools]
+            if odd:
+                note(f'{a.name}: draws platoons of formations it does not name: ' + ', '.join(odd[:3]))
             if not any(unfcc(r[1][1]) == 'COM' and r[0][1] for r in rs):
                 note(f'{a.name}: battle group without a command platoon')
             for r in rs:
@@ -1170,7 +1203,9 @@ def check_pack(path, squads=None):
             n = sum(count(r) for r in pool.rows) if pool else 0
             if n > a.get('max_squads'):
                 err(f'{a.name}: {n} squads, only {a.get("max_squads")} allowed')
-    for l, why in ((other, 'have not the AI name of their formation, so its orders do not reach them'), (loose, 'are on the player\'s side but under the computer')):
+    for k, n in stray.items():
+        err(f'{k}: {n} platoons are not under the player though their formation is, so they stay out of the player\'s battles')
+    for l, why in ((other, 'have not the AI name of their formation, so its orders do not reach them'), (loose, 'are on the player\'s side but under the computer, as allies')):
         if l:
             note(f'{len(l)} platoons {why}: ' + ', '.join(l[:4]) + (' ...' if len(l) > 4 else ''))
     # battles start between battle groups that are neighbours; one step away they meet on the first move
@@ -1189,6 +1224,49 @@ def check_pack(path, squads=None):
             for a in on[k]:
                 if is_hq(a):
                     note(f'{a.name}: headquarters at the front line')
+    # units that can never take part, and first battles with a single unit a side
+    ways = collections.defaultdict(set)
+    for k, (l, c) in enumerate(links):
+        if l[3] != NOWAY:
+            ways[l[0]].add(l[1])
+            ways[l[1]].add(l[0])
+    part, best = {}, 0                               # the parts of the map that hang together, the largest is the map
+    for i in range(len(nodes)):
+        if i not in part:
+            todo, part[i] = [i], i
+            for k in todo:
+                for m in ways[k]:
+                    if m not in part:
+                        part[m] = i
+                        todo.append(m)
+            if len(todo) > best:
+                best, main = len(todo), i
+    cut = [a.name for k in on if part[k] != main for a in on[k]]
+    if cut:
+        err(f'{len(cut)} units cannot reach the rest of the map, no way leads there: ' + ', '.join(cut[:6]))
+    idle_bg = [a.name for a in acts if is_group(a) and a.name not in placed]
+    if idle_bg:
+        note(f'{len(idle_bg)} battle groups never come onto the map: ' + ', '.join(idle_bg[:4]) + (' ...' if len(idle_bg) > 4 else ''))
+    by_sq = collections.defaultdict(list)
+    for k in held:
+        if any(is_group(a) and pos[a.get('uid')][1][0] == 1 for a in on[k]):
+            by_sq[nodes[k][0][:2]].append(held[k])
+    meet = [(i, j) for i in held for j in ways[i] if i < j and held.get(j, held[i]) != held[i]]
+    thin = []
+    for i, j in meet:
+        x, y = nodes[j][0][:2]
+        n = collections.Counter(q for dx in (-1, 0, 1) for dy in (-1, 0, 1) for q in by_sq.get((x + dx, y + dy), ()))
+        if n[GER] < 2 or n[USSR] < 2:
+            thin.append(on[i][0].name + ' against ' + on[j][0].name)
+    if thin:
+        note(f'{len(thin)} of {len(meet)} first contacts have only one battle group on a side near enough to fight: ' + ', '.join(thin[:4]) + (' ...' if len(thin) > 4 else ''))
+    named = collections.defaultdict(list)
+    for f in forms.values():
+        if f.name not in TOP and f.get('name') in pk.T['eng']:
+            named[f.get('side'), pk.T['eng'][f.get('name')][0]].append(f.name)
+    for (_, nm), v in named.items():
+        if len(v) > 1:
+            note(f'{len(v)} formations are called "{nm}": ' + ', '.join(v))
     kp = [i for i, n in enumerate(nodes) if n[1][3] >> 11]
     km2 = cols * rows * 1.048576
     if not kp:
@@ -1201,9 +1279,11 @@ def check_pack(path, squads=None):
             err(f'{len(gone)} squads are not in the squad tables of the mod: ' + ', '.join(f'{k} ({n} platoons)' for k, n in gone.most_common(8)))
     # turns, texts, scripts
     frames = root.kid('frames').table()
+    if frames and frames[0][3] != 0:
+        err('the first turn must be on day 0')
     if len(frames) != turns:
         err(f'{len(frames)} turn rows for {turns} turns')
-    fns, orders = read_script(pk.blob['scripts', 'loc_def'])
+    fns, orders, unended = read_script(pk.blob['scripts', 'loc_def'])
     ids = {unfcc(a.get('ai')) for a in acts}
     for r in frames:
         if r[0] and r[0] not in fns:
@@ -1213,14 +1293,25 @@ def check_pack(path, squads=None):
     for t in range(1, turns + 1):
         if f'turn_{t:02d}' not in fns:
             err(f'no script for turn {t}')
-    ring = {}
+    if unended:
+        note(f'the orders of {len(unended)} turns have no end mark ("break"), so they may run on into the next turn: turn ' + ', '.join(map(str, unended[:8])) + (' ...' if len(unended) > 8 else ''))
+    ring, kinds, lost = {}, collections.Counter(), []
+    twin = path.replace('_GER.campack2', '_\0').replace('_RUS.campack2', '_GER.campack2').replace('_\0', '_RUS.campack2')
+    known = set()                                   # the script serves both sides; in each pack the player's units are called USER
+    if twin != path and os.path.exists(twin):
+        known = ids | {unfcc(a.get('ai')) for a in Pack(twin).act.kids}
     for t, k, a, x, y in orders:
         if not (0 <= x < cols and 0 <= y < rows):
             err(f'turn {t}: the order to {a} points off the map')
         elif k == 'attack' and (x in (0, cols - 1) or y in (0, rows - 1)):
             ring[t, a] = 1
-        if k == 'recon':
-            note(f'turn {t}: {a} has a recon order; the computer then keeps out of battles')
+        kinds[k] += 1
+        if known and a not in known:
+            lost.append(f'turn {t} {a}')
+    if orders:
+        note('orders: ' + ', '.join(f'{n} {k}' for k, n in kinds.most_common()) + '; a scouting unit (recon) moves but keeps out of battles')
+    if lost:
+        err(f'{len(lost)} orders reach nobody, no platoon has that AI name: ' + ', '.join(lost[:4]) + (' ...' if len(lost) > 4 else ''))
     if ring:
         note(f'{len(ring)} attacks aim at the outer ring of squares, where nothing can be fought over: ' +
              ', '.join(f'turn {t} {a}' for t, a in list(ring)[:4]) + (' ...' if len(ring) > 4 else ''))
@@ -1321,6 +1412,8 @@ def check_op(op, g, jobs):
             if len(o) != 4 or o[1] not in op.by:
                 err(f'turn {t}: order {o} names no formation')
                 continue
+            if o[0] not in Texts.VERB:
+                err(f'turn {t}: order {o}: use attack, move or recon')
             f = op.by[o[1]]
             come = min([int(b.get('turn', f.get('turn', 1))) for b in f['groups']] or [int(f.get('turn', 1))])
             if t < come:
@@ -1333,6 +1426,28 @@ def check_op(op, g, jobs):
     far = [f'turn {t} {o[1]}' for t, v in sorted(op.orders.items()) for o in v if len(o) == 4 and o[0] != 'move' and outer(o[2], o[3])]
     if far:
         note(f'{len(far)} attacks aim at the outer ring of squares, where nothing can be fought over: ' + ', '.join(far[:6]) + (' ...' if len(far) > 6 else ''))
+    own, long_way = [], []
+    where = {f['id']: [tuple(b['at'][:2]) for b in f.get('groups', []) if isinstance(b.get('at'), (list, tuple))] for f in op.forms}
+    for t, v in sorted(op.orders.items()):
+        for o in v:
+            if len(o) != 4 or o[1] not in op.by:
+                continue
+            goal, now = (o[2], o[3]), where.get(o[1])
+            if o[0] == 'attack' and 0 <= o[2] < op.W and 0 <= o[3] < op.H:
+                lines_ = op.front_on(min(t, op.turns))['front'] or [op.front]
+                deep = min((seg_dist(goal, p, q) for l in lines_ for p, q in zip(l, l[1:])), default=0)
+                if deep > 300 and op.side_on(min(t, op.turns), *goal) == op.by[o[1]]['side']:
+                    own.append(f'turn {t} {o[1]} ({deep:.0f} m)')
+                if now and min(math.dist(goal, p) for p in now) > 3072:
+                    long_way.append(f'turn {t} {o[1]} ({min(math.dist(goal, p) for p in now) / 1024:.1f})')
+            where[o[1]] = [goal]
+    if long_way:
+        note(f'{len(long_way)} attacks aim more than three squares away in one turn; split them over the turns: ' + ', '.join(long_way[:6]) + (' ...' if len(long_way) > 6 else ''))
+    if own:
+        note(f'{len(own)} attacks aim well inside ground the side already holds on that turn; give a move there, or aim at the enemy: ' + ', '.join(own[:6]) + (' ...' if len(own) > 6 else ''))
+    for s_, l in op.d.get('air', {}).items():
+        if any(not 1 <= int(t) <= op.turns for t in l):
+            err(f'air support {s_}: turns {l}, but the operation has {op.turns} turns')
     kps = [p for p in op.places if p.get('value')]
     for p in kps:
         if outer(*p['at']):
@@ -1820,21 +1935,25 @@ def cmd_fronts(a):
     todo = [e for e in news if op.start < e[0] < end]
 
     def paint(e):
-        _, what, side, at, rad, _, _ = e
+        time, what, side, at, rad, _, _ = e
         if what == 'gain':
             v = 1.0 if side == 'GER' else 0.0
             far = [(math.dist(p, at), p) for r in range(nr) for k, p in enumerate(mid[r]) if own[r][k] == v]
             _, home = min(far, default=(0, at))                # a gain joins the nearest ground of its own side
+            # places the other side still holds: it took them before, or this side takes them only later
+            held = [(o[3], o[4]) for o in news if o[1] == 'gain' and math.dist(o[3], at) > 200 and (o[2] != side if o[0] <= time else o[2] == side)]
+            keep = {(r, k) for r in range(nr) for k, p in enumerate(mid[r]) if own[r][k] != v
+                    and any(math.dist(p, q) < min(w, math.dist(p, at)) for q, w in held)}
             for r in range(nr):
                 for k, p in enumerate(mid[r]):
-                    if seg_dist(p, at, home) < rad:
+                    if seg_dist(p, at, home) < rad and (r, k) not in keep:
                         own[r][k] = v
             # nobody holds a pocket a few hundred metres wide between two break-ins: close it near the gain
             disc = [(y, x) for y in range(-6, 7) for x in range(-6, 7) if y * y + x * x <= 36]
             near = [(r, k) for r in range(nr) for k in range(nc) if math.dist(mid[r][k], at) < 3300]
             grown = {q for q in near if any(0 <= q[0] + y < nr and 0 <= q[1] + x < nc and own[q[0] + y][q[1] + x] == v for y, x in disc)}
             for r, k in near:
-                if math.dist(mid[r][k], at) < 2500 and all((r + y, k + x) in grown or not (0 <= r + y < nr and 0 <= k + x < nc) for y, x in disc):
+                if (r, k) not in keep and math.dist(mid[r][k], at) < 2500 and all((r + y, k + x) in grown or not (0 <= r + y < nr and 0 <= k + x < nc) for y, x in disc):
                     own[r][k] = v
             return
         near = []                                               # a measured line: which of its sides is German is read from the ground so far
@@ -1984,11 +2103,12 @@ def cmd_build(a):
     ok, made = True, []
     for side in ('GER', 'USSR'):
         oid, data = b.side(side)
-        tmp = os.path.join(out, oid + '.campack2.part')
+        tmp = os.path.join(out, 'new_' + oid + '.campack2')
         with open(tmp, 'wb') as fh:
             fh.write(data)
-        ok = report(check_pack(tmp, op.squads), oid) and ok
-        made.append((tmp, tmp[:-5]))
+        made.append((tmp, os.path.join(out, oid + '.campack2')))
+    for tmp, final in made:
+        ok = report(check_pack(tmp, op.squads), os.path.basename(final)[:-9]) and ok
     for tmp, final in made:
         if ok:
             os.replace(tmp, final)
