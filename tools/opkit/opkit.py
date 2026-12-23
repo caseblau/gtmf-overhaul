@@ -19,7 +19,7 @@ r"""opkit - makes a Graviteam Tactics operation from one operation file (operati
 The format of operation.json is in README.md. `packs` there names the folder of finished .campack2 files that formations
 are cloned from. Nothing here writes into the game folder.
 """
-import argparse, collections, concurrent.futures, contextlib, csv, datetime, glob, html, io, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
+import argparse, hashlib, collections, concurrent.futures, contextlib, csv, datetime, glob, html, io, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gtpack as P
@@ -168,6 +168,20 @@ class Op:
         self.sw = d['map'].get('sw')
         near = os.path.join(self.dir, '..', 'campaigns.json')
         self.campaign = campaign_of(self.id, near)
+        # the terrain: map.polygon is one name or path, or a list with the wanted terrain first and fallbacks after it.
+        # With "terrains" in campaigns.json (the terrains that are built), the first of the list that is built is used.
+        want = d['map'].get('polygon') or 'TODO'
+        want = [want] if isinstance(want, str) else list(want)
+        full = lambda n: n if '\\' in n or '/' in n else f'polygons\\{n}\\{n}.cfgpack'
+        short = lambda n: os.path.splitext(n.replace('/', '\\').split('\\')[-1])[0]
+        built = read_campaigns(near).get('terrains') if os.path.exists(near) else None
+        pick = next((n for n in want if built is None or short(n) in built), None)
+        self.terrain_note = None
+        if pick is None:
+            raise OpError(f'{self.id}: none of its terrains ({", ".join(short(n) for n in want)}) is in "terrains" of campaigns.json ({", ".join(built)})')
+        if pick != want[0]:
+            self.terrain_note = f'terrain {short(pick)} is used in place of {short(want[0])}, which is not in "terrains" of campaigns.json'
+        self.polygon, self.terrain = full(pick), short(pick)
         squads = d.get('squads') and os.path.join(self.dir, d['squads'])
         if not squads and os.path.exists(near):
             got = read_campaigns(near).get('squads')
@@ -929,7 +943,7 @@ class Build:
         oid = f'{op.id}_{SIDES[side][2]}'
         c0, r0 = op.d['map'].get('first_cell', [1, 1])
         bcd = lambda n: int(str(n), 16)
-        for k, v in dict(chap_id=op.d['chapter'], polygon=op.d['map']['polygon'],
+        for k, v in dict(chap_id=op.d['chapter'], polygon=op.polygon,
                          camp_area=(c0, r0, c0 + op.cols // 2 - 1, r0 + op.rows // 2 - 1), user_side=SIDES[own][1], enemy_side=SIDES[foe][1],
                          date_beg=bcd(op.start.strftime('%Y%m%d')), time_beg=bcd(op.start.strftime('%H%M')), turns=op.turns,
                          hours_per_turn=op.hours, op_id=oid, shared=oid, op_num=1 if side == 'GER' else 0, block_user_ctrl=False).items():
@@ -1575,6 +1589,8 @@ def check_op(op, g, jobs):
     out = []
     err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
     cap, unmarked, ground = int(op.d.get('max_shift', 700)), [], collections.defaultdict(list)
+    if op.terrain_note:
+        note(op.terrain_note)
     trench = {'fit': op.works['fit'] + [dict(w, pts=dense(w['line'], 60), days=0) for w in op.d.get('defences', [])], 'later': op.works['later']}
     ahead, inside_ = collections.defaultdict(list), collections.defaultdict(list)
     for j in jobs:
@@ -2573,7 +2589,26 @@ def cmd_campaigns(a):
             ok &= good
     for folder, title in used.items():
         print(f'{title}: {folder}, {len(glob.glob(os.path.join(out, folder, "*.campack2")))} packs')
-    return ok
+    if ok:
+        game = d.get('game_folder', 'data\\common\\<mod>\\shared\\camps')
+        rows = ['campaign\tbattle\tterrain it needs\tfile\tbytes\tsha256\tgoes to']
+        for folder, title in used.items():
+            for c in d['campaigns']:
+                if two(c['title'])[0] != title:
+                    continue
+                names = [(folder.lower() + '.tga', 'campaign picture', '')] + [(f'{o}_{x}.campack2', o, Op(os.path.join(here, o, 'operation.json')).terrain)
+                                                                           for o in c['operations'] for x in ('GER', 'RUS')]
+                for n, battle, ter in names:
+                    q = os.path.join(out, folder, n)
+                    if os.path.exists(q):
+                        raw = open(q, 'rb').read()
+                        rows.append('\t'.join([title, battle, ter, f'{folder}/{n}', str(len(raw)), hashlib.sha256(raw).hexdigest(), f'{game}\\{folder}\\{n}']))
+                    else:
+                        ok = print(f'ERROR {folder}/{n} was not written')
+        with open(os.path.join(out, 'files.tsv'), 'w', encoding='utf-8') as fh:
+            fh.write('\n'.join(rows) + '\n')
+        print(f'{len(rows) - 1} files listed in files.tsv: what goes where, with size and checksum')
+    return bool(ok)
 
 
 def cmd_selftest(a):

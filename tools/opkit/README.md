@@ -32,7 +32,7 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `chapter` | campaign folder under `camps` |
 | `packs` | folder of finished packs, relative to this file |
 | `base` | pack that supplies the frame and the two headquarters reserves |
-| `map.polygon` | terrain pack path |
+| `map.polygon` | the terrain: a name (`Magn`), a full pack path, or a list with the wanted terrain first and fallbacks after it (`["Magn_b", "Magn"]`). With `"terrains": ["Magn", "Magn_w"]` in `campaigns.json`, the list of terrains that are built, each battle takes the first of its list that is built, and `check` notes when that is a fallback |
 | `map.sw` | `[lat, lon]` of the south-west corner; `map.lat_mid` if the terrain uses another middle latitude |
 | `map.squares` | `[columns, rows]` of 1024 m squares, both even |
 | `map.first_cell` | first terrain cell, normally `[1, 1]` |
@@ -128,6 +128,7 @@ No pack made with this tool has been played in the game yet.
 - `picture` is the picture of a campaign of the game (map of Europe with a red spot, 160 x 100); the spot is moved to the battle.
 - The introduction is the first page of the first battle, in place of that battle's `background`. The text between battles goes in front of the later battle's background. The outcome is the "historical background" of the last battle.
 - `build` uses the same file, so single builds have the same texts.
+- `campaigns` also writes `files.tsv` beside the campaign folders: every file with its campaign, battle, the terrain it needs, size, checksum and the place it goes to in the game. `game_folder` in `campaigns.json` is the game's campaign folder (for example `data\\common\\mfo_overhaul\\shared\\camps`). The tool never copies anything into the game.
 - `squads` lists the squads the mod has (first column). A pack with an unknown squad is not written. `check x.campack2 --squads FILE` does the same for a finished pack.
 
 ## Learned from the game's own ten operations
