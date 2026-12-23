@@ -1,0 +1,30 @@
+<style>
+.spots{display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:6px;margin:8px 0}
+.spots>div{border:1.5px solid #8d8571;border-radius:6px;padding:5px 7px 6px;font-size:13px;line-height:1.3;min-width:0;overflow-wrap:anywhere;background:rgba(141,133,113,.1)}
+.spots i{display:block;font-style:normal;font-size:12px;font-weight:600;opacity:.75}
+.spots b{display:block;font-size:14px;line-height:1.2;margin-bottom:2px}
+.spots span{display:block}.spots .sm{opacity:.78;font-size:12.5px}
+.spots .none{border-style:dashed;background:none}.spots .shut{border-style:dotted;background:none;opacity:.6}
+.sup{margin:4px 0 8px;padding-left:18px}.sup li{margin:2px 0}
+details.dr{border:0;margin:0;padding:3px 0}details.dr>summary{font-size:14px;font-weight:600;padding:3px 0}
+</style>
+<script>
+// a battle group as its spots stand in the operation, and below it what it can still call or take in (data: bgroups.py)
+const ROLE={COM:'Command',SCT:'Scouts',UNI:'Infantry',STR:'Tanks',SUP:'Support',SUPM:'Assault guns'},TAKES={COMC:'a company command',COM:'a battalion command',UNI:'infantry',SUP:'guns, mortars, machine guns or engineers',CTRL:'an observer',SUPM:'assault guns',STR:'tanks',SCT:'scouts'};
+const bgE=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const bgOr=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' or '+a[a.length-1];
+const bgFire=f=>`${f[1]} × ${bgE(f[0])}, ${f[2]?f[2].toLocaleString('en')+' shells':'no shells left'}`;
+function bgHTML(B,id,k,side){const g=(B.g[id]||[])[k];if(!g)return'';const T=B.t,name=i=>bgE((B.f[i]||[i])[0]),full=g.s.filter(s=>s.length>1).length,men=g.s.reduce((n,s)=>n+(s.length>1?T[s[1]][2]:0),0);
+let h=`<p>${full} of 8 spots filled, ${men} men.</p><div class="spots">`;
+for(let i=0;i<8;i++){const s=g.s[i];if(!s){h+='<div class="shut"><i>Spot '+(i+1)+'</i>Not used by this group</div>';continue}
+if(s.length<2){h+=`<div class="none"><i>${ROLE[s[0]]}</i><b>Empty</b><span class="sm">Takes ${bgOr(B.fits[s[0]].map(x=>TAKES[x]))}</span></div>`;continue}
+const t=T[s[1]],f=t[5];h+=`<div><i>${ROLE[s[0]]}</i><b>${bgE(t[1])}</b>${f.length?`<span>Calls ${bgFire(f)}</span>`:''}<span>${t[2]} men${t[3]?', '+bgE(t[3]):''}</span>${t[4]?`<span class="sm">${bgE(t[4])}</span>`:''}${s[2]?`<span class="sm">${bgE(s[2])}</span>`:''}${s[3]?`<span class="sm">Lent by ${name(s[3])}</span>`:''}</div>`}
+h+='</div><h3>What can support it</h3>';
+const fo=[],pl=[];for(const i of g.p){const a=(B.f[i]||[i,[]])[1],r=[];let n=0;for(const[x,c]of a){const t=T[x];if(t[5].length)fo.push([t,c]);else{r.push([t,c]);n+=c}}if(n)pl.push([i,n,r])}
+const else_=g.p.flatMap(i=>((B.f[i]||[])[2]||[]).filter(r=>r[1]!==id||r[2]!==k));
+const riding=g.s.filter(s=>s.length>1&&T[s[1]][5].length);
+h+=fo.length?`<p><b>Guns off the map.</b> They fire when their observer rides in the group${riding.length?'. '+(riding.length>1?riding.length+' observers are':'One observer is')+' already in it; these can join':''}:</p><ul class="sup">${fo.sort((a,b)=>b[0][5][1]*b[1]-a[0][5][1]*a[1]).map(([t,c])=>`<li>${bgE(t[6])}: ${c>1?c+' observers, each for ':'1 observer for '}${bgFire(t[5])}</li>`).join('')}</ul>`:`<p><b>Guns off the map:</b> ${riding.length?'only those of the observer already in the group.':'no observer is waiting for it.'}</p>`;
+if(else_.length)h+=`<details class="dr"><summary>${else_.length} more observer${else_.length>1?'s ride':' rides'} in other groups now</summary><p class="sm">They belong to units this group may draw on.</p><ul class="sup">${else_.map(r=>`<li>${bgE(T[r[0]][6])}: ${bgFire(T[r[0]][5])}, now in ${bgE(B.n[r[1]])}, battle group ${r[2]+1}</li>`).join('')}</ul></details>`;
+h+=pl.length?`<p><b>Platoons it can take in</b> from the ${pl.length>1?pl.length+' units':'unit'} it may draw on:</p>${pl.map(([i,n,r])=>`<details class="dr"><summary>${name(i)}: ${n} platoon${n>1?'s':''}</summary><ul class="sup">${r.sort((a,b)=>b[1]-a[1]).map(([t,c])=>`<li>${c} × ${bgE(t[1])}, ${t[2]} men${t[3]?', '+bgE(t[3]):''}</li>`).join('')}</ul></details>`).join('')}`:'<p><b>Platoons it can take in:</b> none left over.</p>';
+const air=B.all[side]||[];h+=air.length?`<p><b>Aircraft</b>, for any group of its side: ${Object.entries(air.reduce((m,[x,c])=>(m[T[x][5][0]]=(m[T[x][5][0]]||0)+c,m),{})).map(([w,c])=>c+' × '+bgE(w)).join(', ')}.</p>`:'';return h}
+</script>

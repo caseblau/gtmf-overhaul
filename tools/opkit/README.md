@@ -141,3 +141,8 @@ No pack made with this tool has been played in the game yet.
 - No attack of the game aims at the outer ring, and no key point lies there. `check` notes ours.
 - The game's own packs do have platoons without their formation's AI name and own platoons under the computer, so these are notes, not errors.
 - The game has texts in 13 languages; packs made here have English and Russian.
+
+## The two map pages
+`bash tool/pages.sh` builds the battle maps page (`view`) and the unit map page (game-build/oob-nodes/build_page.py) from the battle files, about 75 seconds.
+- `bgroups.py` reads the spots of every battle group from the built operation: role, platoon, men, weapons, vehicles, empty spots, and what the group can still draw on (observers with their guns and shells, spare platoons, aircraft). `bgroups.html` draws it on both pages. A squad, weapon, vehicle or call without a plain word stops the build: add the word in `bgroups.py`.
+- Nodes come from the operation's graph. `on_nodes` puts every unit on a free node on each turn, for the page only.

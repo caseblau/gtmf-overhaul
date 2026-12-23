@@ -266,7 +266,7 @@ class Op:
         sup = [i for n, i in enumerate(sup) if i not in sup[:n] and i != f.get('parent')]
         out = []
         for k, g in enumerate(f['groups']):
-            own = list(dict.fromkeys(g.get('support', []) + g.get('attach', [])))
+            own = list(dict.fromkeys(g.get('support', []) + [a.split(':')[0] for a in g.get('attach', [])]))
             own = [i for i in own if i not in (f['id'], f.get('parent'))]
             rest = [i for i in sup if i not in own]
             fixed = [f['id']] + ([f['parent']] if f.get('parent') else [])
@@ -924,7 +924,12 @@ class Build:
             k = seen[f['id']]
             seen[f['id']] += 1
             for o in f['groups'][k].get('attach', []):
+                o, _, one = o.partition(':')                    # "unit:platoon" names the platoon, else the first free one
                 got = free(o, ('SUP', 'SUPM', 'STR', 'UNI')) or free(o, ('CTRL', 'SCT'))
+                if one:
+                    got = [p for p in got if p.name == f'{o}_{one}']
+                    if not got:
+                        raise OpError(f'{q.name}: {o} has no free platoon {one} to attach')
                 if not got:                                     # all of them stand in the unit's own battle groups: lend the last one of the fullest
                     lend = [(len(v), v[-1]) for g, h, _ in groups if h['id'] == o for v in
                             [[r for r in g.kid('slots').rows if r[0][1] in plat and r[0][1] not in kept
@@ -1772,7 +1777,7 @@ def check_op(op, g, jobs):
         if f['groups'] and not f.get('hq'):
             err(f'{f["id"]}: battle groups but no headquarters position')
         for k in ('support', 'supports', 'attach'):
-            for i in {i for w in [f, *f['groups']] for i in w.get(k, [])}:
+            for i in {i.split(':')[0] for w in [f, *f['groups']] for i in w.get(k, [])}:
                 if i not in op.by:
                     err(f'{f["id"]}: {k} {i} is not in the operation')
                 elif op.by[i]['side'] != f['side']:
@@ -2223,6 +2228,7 @@ def cmd_view(a):
             d['bg'] = next((v for k, v in of.items() if d['key'].startswith(k)), '')
     first = Op(a.file[0])
     page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'view.html'), encoding='utf-8').read()
+    page = page.replace('<!--BGROUPS-->', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bgroups.html'), encoding='utf-8').read())      # the drawing of a battle group, shared with the unit map page
     out = a.out or os.path.join(first.dir, f'{first.id}_map.html')
     with open(out, 'w', encoding='utf-8') as fh:
         fh.write(page.replace('/*DATA*/', json.dumps(data, ensure_ascii=False).replace('<', '\\u003c')))
@@ -2268,6 +2274,32 @@ def walk(op, spots):
     return out
 
 
+def on_nodes(op, path, nodes):
+    """the way of `walk` with every unit standing on a node of its own: the nearest free one, on its own side where there is one.
+    Only for the map page; walk itself also decides where a square gets four nodes and stays as it is"""
+    out, start = {i: [] for i in path}, {}
+    for t in range(1, op.turns + 1):
+        here = {i: tuple(w[t - 1]) for i, w in path.items() if w[t - 1]}
+        for i, p in here.items():
+            start.setdefault(i, p)
+        full = {}
+        last = lambda i: out[i][-1] if out[i] else None
+        still = [i for i, p in here.items() if t > 1 and path[i][t - 2] and tuple(path[i][t - 2]) == p and last(i)]      # who does not move keeps its node
+        for i in [i for i, p in here.items() if start[i] == p] + still + list(here):      # who stands at its start, who stays, who has moved
+            if i in full.values():
+                continue
+            p = here[i]
+            if start[i] != p and i in still:
+                p = tuple(last(i))
+            side = op.by[i[0]]['side']
+            free = sorted((n for n in nodes if n not in full), key=lambda n: math.dist(n, p))
+            full[free[0] if start[i] == p and t == 1 else next((n for n in free[:60] if op.side_on(t, *n) == side), free[0])] = i
+        at = {i: n for n, i in full.items()}
+        for i in path:
+            out[i].append(list(at[i]) if i in at else None)
+    return out
+
+
 def battle(path):
     """what the map page shows of one operation"""
     op = Op(path)
@@ -2301,6 +2333,7 @@ def battle(path):
             links[i].add(q)
     links = {k: sorted(v) for k, v in links.items()}
     path = walk(op, {i: (g.nodes[j['node']]['mx'], g.nodes[j['node']]['my'], j['turn']) for i, j in spot.items() if 'node' in j})
+    path = on_nodes(op, path, [(round(n['mx']), round(n['my'])) for n in g.nodes])
     forms = []
     for f in op.forms:
         mem = [p for p in b.made[f['id']]['members'] if not is_group(p)]
@@ -2326,7 +2359,7 @@ def battle(path):
                 places=[dict(name=two(p['name'])[0], at=p['at'], value=p.get('value', 0)) for p in op.places],
                 draw_front=op.draw_front, defences=[dict(side=w['side'], line=w['line']) for w in op.d.get('defences', [])], forms=forms, orders=op.orders,
                 goals={f'{t}:{o[2]}:{o[3]}': txt.where(o[2], o[3], 0) for t, v in op.orders.items() for o in v}, briefs=briefs,
-                open=[t for _, t in check_op(op, g, b.jobs) + [('note', n) for n in b.notes]])
+                bt=__import__('bgroups').table(op, b), open=[t for _, t in check_op(op, g, b.jobs) + [('note', n) for n in b.notes]])
 
 
 def contour(f, W, H):

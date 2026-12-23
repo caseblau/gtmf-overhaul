@@ -30,10 +30,12 @@ label{display:inline-flex;gap:5px;align-items:center;margin-right:12px;cursor:po
 #map{position:relative;min-height:0;overflow:hidden;touch-action:none;cursor:grab;background:#e9e4d6}
 #map:active{cursor:grabbing}
 #tiles{position:absolute;inset:0;overflow:hidden;pointer-events:none;isolation:isolate}
+#map #rule{pointer-events:none}#svg{z-index:1}.zoom,.layers{z-index:3}#rule text{font:600 13px system-ui,"Segoe UI",sans-serif;fill:#23211b;text-anchor:middle}
 #map svg{position:absolute;inset:0;width:100%;height:100%;display:block;user-select:none}
 .zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
 .zoom button{width:38px;height:38px;padding:0;font-size:19px}
 .zoom .all{font-size:13px}
+#tip{position:absolute;left:28px;top:26px;z-index:4;width:max-content;max-width:min(380px,calc(100% - 100px));background:#fffdf7;border:1px solid #8d8571;border-radius:8px;padding:8px 40px 8px 12px;font-size:14px;cursor:auto}#tip>button{position:absolute;right:4px;top:4px;width:32px;height:32px;padding:0;border:0;font-size:19px}#tip div{margin-top:4px}#tip i{display:inline-block;width:11px;height:11px;border-radius:50%;border:1.5px solid #1d1b16;margin-right:7px;background:#ffd93b}#tip i.GER{background:var(--ger);border-color:var(--ger)}#tip i.USSR{background:var(--sov);border-color:var(--sov)}#tip .go{border:0;padding:0;background:none;text-decoration:underline;text-align:left;display:inline}
 .layers{position:absolute;left:10px;bottom:10px;background:#fffdf7;border:1px solid #8d8571;border-radius:8px;padding:5px 10px;font-size:14px;max-width:calc(100% - 20px);margin:0}
 .layers label{display:flex;margin:4px 0}
 .layers summary{font-weight:600}
@@ -58,16 +60,18 @@ g.u{cursor:pointer}
 <div class="turn"><button id="prev" aria-label="Previous turn">◀</button><input id="turn" type="range" min="1" value="1" aria-label="Turn"><button id="next" aria-label="Next turn">▶</button><output id="clock"></output></div>
 <div class="tools"><button id="panel" aria-expanded="false">Units and texts</button><button id="full">Full window</button></div>
 </header>
-<div id="map"><div id="tiles" aria-hidden="true"></div><svg id="svg" role="img" aria-label="Operation map"><g id="ground"></g><g id="over"></g></svg>
+<div id="map"><div id="tiles" aria-hidden="true"></div><svg id="svg" role="img" aria-label="Operation map"><defs><radialGradient id="ball" cx=".38" cy=".32" r=".8"><stop offset=".3" stop-color="#fff27a"/><stop offset="1" stop-color="#f2b500"/></radialGradient></defs><g id="ground"></g><g id="over"></g></svg><svg id="rule" aria-hidden="true"></svg>
+<div id="tip" aria-live="polite" hidden></div>
 <div class="zoom"><button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button><button id="fit" class="all">All</button></div>
-<details class="layers"><summary>Show on the map</summary><label><input type="checkbox" id="l_hq" checked>Headquarters</label><label><input type="checkbox" id="l_arrow" checked>Orders</label><label><input type="checkbox" id="l_name" checked>Names</label><label id="t_map"><input type="checkbox" id="l_map" checked>Map as in the game</label><label id="t_line"><input type="checkbox" id="l_line" checked>Roads and woods</label><label><input type="checkbox" id="l_node">Places</label><label><input type="checkbox" id="l_est">Mark estimates</label></details></div>
+<details class="layers"><summary>Show on the map</summary><label><input type="checkbox" id="l_hq" checked>Headquarters</label><label><input type="checkbox" id="l_arrow" checked>Orders</label><label><input type="checkbox" id="l_name" checked>Names</label><label id="t_map"><input type="checkbox" id="l_map" checked>Map as in the game</label><label id="t_line"><input type="checkbox" id="l_line" checked>Roads and woods</label><label><input type="checkbox" id="l_node" checked>Nodes</label><label><input type="checkbox" id="l_est">Mark estimates</label></details></div>
 <aside id="side" aria-live="polite"></aside>
+<!--BGROUPS-->
 <script id="data" type="application/json">/*DATA*/</script>
 <script>
 const ALL=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),NS='http://www.w3.org/2000/svg';
 const svg=$('svg'),COL={GER:'#24508f',USSR:'#b1261c'},SIDE={GER:'German',USSR:'Soviet'},EV={R:'recorded point',V:'recorded village or sector',E:'estimate'};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let D=ALL[0],by={},turn=1,sel=null,v={x:0,y:0,w:D.W,h:D.H};
+let D=ALL[0],by={},turn=1,sel=null,bgk=null,sq=null,v={x:0,y:0,w:D.W,h:D.H};
 const state=t=>{const k=Object.keys(D.fronts).map(Number).filter(k=>k<=t).sort((a,b)=>b-a)[0];return{from:k||1,...(D.fronts[k]||{front:[D.front],ground:[D.ground],news:[]})}};
 const Y=y=>D.H-y,P=l=>l.map((p,i)=>(i?'L':'M')+p[0]+' '+Y(p[1])).join('');
 // where a unit stands on a turn (worked out by opkit): its start place, then the goals of its orders, kept on its own side of the front
@@ -83,12 +87,12 @@ function units(t){
   const out=[];
   for(const f of D.forms)for(const [hq,list] of [[1,f.hq?[f.hq]:[]],[0,f.groups]])list.forEach((b,k)=>{const p=b.path[t-1];
     if(p)out.push({f,b,k,hq,x:p[0],y:p[1],ev:b.ev,moved:p[0]!==b.at[0]||p[1]!==b.at[1]})});
-  for(let n=0;n<14;n++){let hit=0;for(let i=0;i<out.length;i++)for(let j=0;j<i;j++){const a=out[i],b=out[j];if(!a.moved&&!b.moved)continue;
-    let dx=a.x-b.x,dy=a.y-b.y,d=Math.hypot(dx,dy);if(d>=400)continue;if(d<1){dx=1;dy=.3;d=1.04}
-    const s=(400-d)/d*(a.moved&&b.moved?.5:1);if(a.moved){a.x+=dx*s;a.y+=dy*s}if(b.moved){b.x-=dx*s;b.y-=dy*s}hit=1}if(!hit)break}
-  for(const u of out){u.x=Math.min(Math.max(u.x,150),D.W-150);u.y=Math.min(Math.max(u.y,150),D.H-150)}
   return out;
 }
+// the nodes of a square on this turn, each with the unit that stands on it; a square is [column from the west, row from the north]
+const WAY=(n,q)=>{const x=n[0]-(q[0]+.5)*1024,y=n[1]-(D.H-(q[1]+.5)*1024);return[y>9?'north':y<-9?'south':'',x>9?'east':x<-9?'west':''].filter(Boolean).join('-')||'middle'};
+function nodesIn(q){const U=new Map(units(turn).map(u=>[u.x+' '+u.y,u]));return D.nodes.filter(n=>Math.floor(n[0]/1024)===q[0]&&Math.floor((D.H-n[1])/1024)===q[1]).map(n=>({way:WAY(n,q),u:U.get(n[0]+' '+n[1])})).sort((a,b)=>a.way<b.way?-1:1)}
+function tip(){const t=$('tip');t.hidden=!sq;if(!sq)return;const l=nodesIn(sq),f=l.filter(n=>!n.u).length;t.innerHTML=`<button aria-label="Close">×</button><b>Square ${square(sq)}: ${l.length} nodes, ${f===l.length?'all free':f?f+' free':'none free'}</b>${l.map(n=>`<div><i class="${n.u?n.u.f.side:'free'}"></i>${n.way}: ${n.u?`<button class="go" data-id="${esc(n.u.f.id)}" ${n.u.hq?'':`data-k="${n.u.k}"`}>${esc(n.u.f.name)}${n.u.hq?', headquarters':', battle group '+(n.u.k+1)}</button>`:'free'}</div>`).join('')}`}
 const game=()=>D.bg&&$('l_map').checked;
 // the operational map as picture tiles in map/<date>/<size>_<column>_<row>.webp; only the tiles in view are loaded, sharp enough for the zoom, over a small picture of the whole map
 const LV=[[1536,1],[3072,1],[6144,2],[12288,4]];let tl=null;
@@ -99,15 +103,18 @@ const have=new Map([...box.children].map(g=>[g.dataset.k,g]));
 for(const q of want)if(!have.has(q)){const g=new Image;g.alt='';g.draggable=false;g.dataset.k=q;g.style.cssText='position:absolute;max-width:none;z-index:'+q[0];g.onload=()=>tl[1]===dir&&tiles(...tl);g.onerror=()=>q==='0_0_0'?fail():g.remove();g.src='map/'+dir+'/'+q+'.webp';box.append(g);have.set(q,g)}
 const ready=[...want].every(q=>have.get(q).complete);
 for(const[q,g]of have){if(!want.has(q)&&(ready||+q[0]===lv)){g.remove();continue}const[l,i,j]=q.split('_').map(Number),t=N/LV[l][1]*k,x=Math.round(tx+i*t),y=Math.round(ty+j*t);g.style.left=x+'px';g.style.top=y+'px';g.style.width=Math.round(tx+(i+1)*t)-x+'px';g.style.height=Math.round(ty+(j+1)*t)-y+'px'}}
-function sheet(){const b=svg.getBoundingClientRect(),k=Math.min(b.width/v.w,b.height/v.h);if(k>0)tiles($('tiles'),game()?D.bg:'',D.W,k,(b.width-v.w*k)/2-v.x*k,(b.height-v.h*k)/2-v.y*k,b.width,b.height,()=>{$('l_map').checked=false;ground();sheet()})}
+// letters from the west and numbers from the north, over the middle of each 1,024 m square; they stay at the rim of the window
+const col=i=>(i>25?String.fromCharCode(64+Math.floor(i/26)):'')+String.fromCharCode(65+i%26),square=q=>col(q[0])+(q[1]+1);
+function rulers(k,tx,ty,W,H){const q=1024*k,n=Math.ceil(20/q),X=Math.max(0,tx-20),Y=Math.max(0,ty-18),x1=Math.min(W,tx+D.W*k),y1=Math.min(H,ty+D.H*k);let s=`<path d="M${X} ${Y}H${x1}V${Y+18}H${X+20}V${y1}H${X}Z" fill="#fffdf7" stroke="#8d8571"/>`;
+for(let i=0;i<D.W/1024;i+=n){const x=tx+(i+.5)*q;if(x>X+28&&x<x1-4)s+=`<text x="${x}" y="${Y+14}">${col(i)}</text>`}for(let j=0;j<D.H/1024;j+=n){const y=ty+(j+.5)*q;if(y>Y+26&&y<y1-4)s+=`<text x="${X+10}" y="${y+5}">${j+1}</text>`}$('rule').innerHTML=s;$('rule').style.zIndex=tx>=20&&ty>=18?0:2}
+function sheet(){const b=svg.getBoundingClientRect(),k=Math.min(b.width/v.w,b.height/v.h);if(!(k>0))return;rulers(k,(b.width-v.w*k)/2-v.x*k,(b.height-v.h*k)/2-v.y*k,b.width,b.height);tiles($('tiles'),game()?D.bg:'',D.W,k,(b.width-v.w*k)/2-v.x*k,(b.height-v.h*k)/2-v.y*k,b.width,b.height,()=>{$('l_map').checked=false;ground();sheet()})}
 function ground(){
   const gm=game(),L=$('l_line').checked;$('t_map').hidden=!D.bg;$('t_line').hidden=gm;let s=gm?'':`<rect width="${D.W}" height="${D.H}" fill="#f7e6e0"/><path d="${(state(turn).ground||[D.ground]).map(r=>P(r)+'Z').join('')}" fill="#dee6f0" fill-rule="evenodd"/>`;
   if(L&&!gm)s+=(D.lines.woods||[]).map(l=>`<path d="${P(l)}Z" fill="#6f9a5a" fill-opacity=".3"/>`).join('');
   let g='';for(let k=0;k<=D.W/1024;k++)g+=`M${k*1024} 0V${D.H}`;for(let k=0;k<=D.H/1024;k++)g+=`M0 ${k*1024}H${D.W}`;
-  if(!gm)s+=`<path d="${g}" stroke="#8a836f" stroke-opacity=".28" fill="none" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+  s+=`<path d="${g}" stroke="${gm?'#1c1c1c':'#8a836f'}" stroke-opacity="${gm?.6:.28}" fill="none" stroke-width="${gm?1.3:1}" vector-effect="non-scaling-stroke"/>`;
   const ln=(k,c,w,x='')=>{if(D.lines[k]&&!gm)s+=`<path d="${D.lines[k].map(P).join('')}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" vector-effect="non-scaling-stroke" ${x}/>`};
   ln('river','#6fa3d6',4);if(L){ln('road','#a37b3b',1.6);ln('rail','#444',2,'stroke-dasharray="7 3"')}
-  if($('l_node').checked)s+=D.nodes.map(n=>`<circle cx="${n[0]}" cy="${Y(n[1])}" r="26" fill="#7d7664"/>`).join('');
   for(const w of D.defences)s+=`<path d="${P(w.line)}" fill="none" stroke="${COL[w.side]}" stroke-width="2.5" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>`;
   $('ground').innerHTML=s;
 }
@@ -115,11 +122,15 @@ function over(){
   const lit=hov||sel,fam=lit&&kin(lit),box=svg.getBoundingClientRect(),k=Math.max(v.w/box.width,v.h/box.height)||1,z=Math.min(1.5,Math.max(.62,16/k*.62+.38)),q=k*z;   // metres in a pixel, symbol scale
   let s='';const st=state(turn),known=st.from===turn;
   if(D.draw_front) s+=`<path d="${st.front.map(P).join('')}" fill="none" stroke="#1d1b16" stroke-width="${known?3.5:2}" ${known?'':'stroke-dasharray="9 7"'} stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
-  const U=units(turn),boxes=[],names=$('l_name').checked,text=[];
+  const U=units(turn),boxes=game()?[[-9e4,-9e4,0,9e4],[-9e4,-9e4,9e4,0]]:[],names=$('l_name').checked,text=[];
   const put=(x,y,t,size,c,w,spots,force,op)=>{const tw=[...t].length*size*.56*k,th=size*1.2*k;let best=null,bs=1e18;
     for(const [ax,ay] of spots){const b=[x+ax-tw/2,y+ay-th/2,x+ax+tw/2,y+ay+th/2];let h=0;for(const o of boxes)h+=Math.max(0,Math.min(b[2],o[2])-Math.max(b[0],o[0]))*Math.max(0,Math.min(b[3],o[3])-Math.max(b[1],o[1]));if(h<bs){bs=h;best=b}if(!h)break}
     if(bs>tw*th*.12&&!force)return;boxes.push(best);
     text.push(`<text x="${(best[0]+best[2])/2}" y="${(best[1]+best[3])/2}" font-size="${size*k}" font-weight="${w}" fill="${c}" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="#fdfbf4" stroke-width="${3*k}" stroke-linejoin="round" opacity="${op}" pointer-events="none">${esc(t)}</text>`)};
+  // nodes as in the game: a ball with a black ring is free, a disc in the colour of the side is taken
+  if($('l_node').checked){const on=new Map(U.map(u=>[u.x+' '+u.y,u])),r=Math.min(10,Math.max(5,110/k))*k;for(const n of D.nodes){const u=on.get(n[0]+' '+n[1]),y=Y(n[1]);
+    s+=u?`<circle cx="${n[0]}" cy="${y}" r="${17*q}" fill="${COL[u.f.side]}" fill-opacity=".32" stroke="${COL[u.f.side]}" stroke-width="${1.6*k}" opacity="${fam&&!fam.has(u.f.id)?.3:1}"/>`:`<circle cx="${n[0]}" cy="${y}" r="${r}" fill="url(#ball)" stroke="#1d1b16" stroke-width="${2*k}"/>`;if(!u&&k<20)boxes.push([n[0]-r*.6,y-r*.6,n[0]+r*.6,y+r*.6])}}
+  if(sq)s+=`<rect x="${sq[0]*1024}" y="${sq[1]*1024}" width="1024" height="1024" fill="none" stroke="#e0a100" stroke-width="${3*k}"/>`;
   if($('l_arrow').checked)for(const [kind,id,x,y] of D.orders[turn]||[]){
     const g=U.filter(u=>u.f.id===id&&!u.hq);if(!g.length)continue;const a=g.reduce((m,u)=>Math.hypot(u.x-x,u.y-y)<Math.hypot(m.x-x,m.y-y)?u:m);
     const d=Math.hypot(x-a.x,y-a.y);if(d<350)continue;const c=COL[a.f.side],mx=(a.x+x)/2+(y-a.y)*.1,my=(a.y+y)/2-(x-a.x)*.1,an=Math.atan2(-(y-my),x-mx),r=15*q,ey=Y(y);
@@ -128,28 +139,29 @@ function over(){
   const show=U.filter(u=>!u.hq||$('l_hq').checked);
   for(const u of show){const w=13*q,h=9*q;boxes.push([u.x-w,Y(u.y)-h,u.x+w,Y(u.y)+h])}
   for(const p of D.places){const x=p.at[0],y=Y(p.at[1]);
-    if(p.value)s+=`<circle cx="${x}" cy="${y}" r="${6*q}" fill="#d9a21b" stroke="#fff" stroke-width="${1.5*k}"><title>${esc(p.name)}: key point, worth ${p.value}</title></circle>`;
+    if(p.value)s+=`<path d="${[0,1,2,3,4,5,6,7,8,9].map(i=>(i?'L':'M')+(x+Math.sin(i*Math.PI/5)*(i%2?3.6:9)*q)+' '+(y-Math.cos(i*Math.PI/5)*(i%2?3.6:9)*q)).join('')}Z" fill="#fff" stroke="#1d1b16" stroke-width="${1.7*k}" stroke-linejoin="round"><title>${esc(p.name)}: key point, worth ${p.value}</title></path>`;
     put(x,y,p.name,p.value?15:13,'#3a3222',p.value?700:500,[[0,-17*k],[0,17*k],[46*k,0],[-46*k,0]],p.value,1)}
   for(const u of show){const w=12*q,h=8*q,c=COL[u.f.side],x=u.x,y=Y(u.y),fill=u.hq?'#fff':c,ink=u.hq?c:'#fff',on=lit===u.f.id,near=!on&&fam&&fam.has(u.f.id),o=fam&&!on&&!near?.25:1,sw=1.7*q;
     let m=u.f.kind==='tank'?`<ellipse cx="${x}" cy="${y}" rx="${w*.58}" ry="${h*.5}" fill="none" stroke="${ink}" stroke-width="${sw}"/>`:u.f.kind==='artillery'?`<circle cx="${x}" cy="${y}" r="${h*.4}" fill="${ink}"/>`:`<path d="M${x-w} ${y-h}L${x+w} ${y+h}M${x-w} ${y+h}L${x+w} ${y-h}" stroke="${ink}" stroke-width="${sw}"/>`;
-    s+=`<g class="u" data-id="${esc(u.f.id)}" opacity="${o}">${u.hq?`<path d="M${x-w} ${y}V${y+h*2.1}" stroke="${c}" stroke-width="${sw}"/>`:''}<rect x="${x-w}" y="${y-h}" width="${2*w}" height="${2*h}" fill="${fill}" stroke="${on||near?'#e0a100':u.hq?c:'#fff'}" stroke-width="${on?4*q:near?2*q:u.hq?sw:1*q}"/>${m}${$('l_est').checked&&(u.moved||u.ev!=='R'&&u.ev!=='V')?`<circle cx="${x+w}" cy="${y-h}" r="${6*q}" fill="#e0a100"/><text x="${x+w}" y="${y-h}" font-size="${10*q}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#23211b">?</text>`:''}<title>${esc(u.f.name)}${u.hq?', headquarters':', battle group '+(u.k+1)}</title></g>`;
+    s+=`<g class="u" data-id="${esc(u.f.id)}" ${u.hq?'':`data-k="${u.k}"`} opacity="${o}">${u.hq?`<path d="M${x-w} ${y}V${y+h*2.1}" stroke="${c}" stroke-width="${sw}"/>`:''}<rect x="${x-w}" y="${y-h}" width="${2*w}" height="${2*h}" fill="${fill}" stroke="${on||near?'#e0a100':u.hq?c:'#fff'}" stroke-width="${on?4*q:near?2*q:u.hq?sw:1*q}"/>${m}${$('l_est').checked&&(u.moved||u.ev!=='R'&&u.ev!=='V')?`<circle cx="${x+w}" cy="${y-h}" r="${6*q}" fill="#e0a100"/><text x="${x+w}" y="${y-h}" font-size="${10*q}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#23211b">?</text>`:''}<title>${esc(u.f.name)}${u.hq?', headquarters':', battle group '+(u.k+1)}</title></g>`;
     if(names)put(x,y,u.f.short,12,c,600,[[0,h+(u.hq?14:9)*k],[0,-h-9*k],[w+(u.f.short.length*3.6+5)*k,0],[-w-(u.f.short.length*3.6+5)*k,0]],on||k<11,o)}
   $('over').innerHTML=s+text.join('');
 }
 const list=a=>a.length?`<ul>${a.map(x=>`<li>${x}</li>`).join('')}</ul>`:'';
-const where=p=>`${esc(p.where)}, square ${p.sq[0]}/${p.sq[1]}`;
+const where=p=>`${esc(p.where)}, square ${square(p.sq)}`;
+const group=(f,k,open)=>{const b=f.groups[k];return `<details class="bg" ${open?'open':''}><summary>Battle group ${k+1}, square ${square(b.sq)}</summary><p>${esc(b.where)}<br><span class="dim">${EV[b.ev]||'no evidence given'}${b.turn>1?', arrives turn '+b.turn:''}${b.shift>250?`, drawn ${b.shift} m from its position`:''}</span></p>${bgHTML(D.bt,f.id,k,f.side)}</details>`};
 function side(){
   if(sel){const f=by[sel],od=Object.entries(D.orders).flatMap(([t,l])=>l.filter(o=>o[1]===sel).map(o=>`Turn ${t}, ${esc(D.clocks[t-1])}: ${o[0]} towards ${esc(D.goals[t+':'+o[2]+':'+o[3]])}`));
     $('side').innerHTML=`<button id="back">◀ All units</button><h2 class="${f.side}" style="margin-top:12px">${esc(f.name)}</h2><p class="dim">${SIDE[f.side]}${f.up?', part of '+esc(f.up):''}</p>
-    <dl><dt>Records say</dt><dd>${f.size?esc(f.size):'<span class="dim">size not filled in</span>'}</dd><dt>In the game</dt><dd>${esc(f.game)}${f.arms.length?list(f.arms.map(esc)):''}</dd>
+    ${bgk!=null?group(f,+bgk,1):''}<dl><dt>Records say</dt><dd>${f.size?esc(f.size):'<span class="dim">size not filled in</span>'}</dd><dt>In the game</dt><dd>${esc(f.game)}${f.arms.length?list(f.arms.map(esc)):''}</dd>
     ${f.hq?`<dt>Headquarters</dt><dd>${where(f.hq)}<br><span class="dim">${EV[f.hq.ev]||'no evidence given'}${f.hq.km!=null?`, ${f.hq.km} km from the front`:''}${f.hq.turn>1?', arrives turn '+f.hq.turn:''}</span></dd>`:''}${f.helps.length&&!f.groups.length?`<dt>Can be called on by</dt><dd>${esc(f.helps.join(', '))}</dd>`:''}${f.stand?`<dt>Stand-in</dt><dd>${esc(f.stand)}</dd>`:''}</dl>
-    ${f.groups.map((b,k)=>`<h3>Battle group ${k+1}</h3><p>${where(b)}<br><span class="dim">${EV[b.ev]||'no evidence given'}${b.turn>1?', arrives turn '+b.turn:''}${b.shift>250?`, drawn ${b.shift} m from its position`:''}</span></p>${list(b.has.map(esc))}${b.calls.length?`<p class="dim">Can call on: ${esc(b.calls.join(', '))}</p>`:''}`).join('')}
+    ${f.groups.map((b,k)=>k===+bgk&&bgk!=null?'':group(f,k,f.groups.length===1)).join('')}
     ${od.length?`<h3>Orders</h3>${list(od)}`:''}`;
     $('back').onclick=()=>pick(null);return}
   const here=new Set(units(turn).map(u=>u.f.id));
   const row=f=>`<button class="unit" data-id="${esc(f.id)}"><span class="${f.side}">${esc(f.name)}</span><span>${f.size?esc(f.size):here.has(f.id)?'':'arrives turn '+Math.min(f.hq?f.hq.turn:99,...f.groups.map(b=>b.turn))}</span></button>`;
   const br=D.briefs[turn]||{};
-  $('side').innerHTML=`<h2>${esc(D.title)}</h2><p class="dim">Click a unit to see its strength, equipment and orders.</p>
+  $('side').innerHTML=`<h2>${esc(D.title)}</h2><p class="dim">Click a unit to see its strength, equipment and orders, or a square to see its nodes. Yellow balls are free nodes, coloured discs are taken, stars are key points.</p>
   <h3>What happens this turn</h3>${list((D.orders[turn]||[]).map(o=>`<span class="${by[o[1]].side}">${esc(by[o[1]].name)}</span>: ${o[0]} towards ${esc(D.goals[turn+':'+o[2]+':'+o[3]])}`))||'<p>No major attacks.</p>'}
   ${turn>1?`<p class="dim">Units stand where their orders and the front have taken them, worked out from the orders, not recorded.${state(turn).from===turn||!D.draw_front?'':` The dashed line is the front of turn ${state(turn).from}.`}</p>`:''}
   ${(n=>n.length?`<h3>Ground taken this turn</h3>${list(n.map(x=>`${esc(x.time)}: ${x.side?`<span class="${x.side}">${SIDE[x.side]}</span>, `:''}${esc(x.name)}${x.source?`<br><span class="dim">${esc(x.source)}</span>`:''}`))}`:'')((D.fronts[turn]||{news:[]}).news)}
@@ -160,10 +172,10 @@ function side(){
   $('find').oninput=fill;fill();
 }
 function view(){svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);sheet();over()}
-function pick(id){sel=id;if(id)panel(true);over();side();$('side').scrollTop=0}
-function go(t){turn=Math.min(Math.max(t,1),D.turns);$('turn').value=turn;ground();$('clock').textContent=`Turn ${turn} of ${D.turns}: ${D.clocks[turn-1]}`;over();side()}
+function pick(id,k){sel=id;bgk=k??null;if(id)panel(true);over();side();$('side').scrollTop=0}
+function go(t){turn=Math.min(Math.max(t,1),D.turns);$('turn').value=turn;ground();$('clock').textContent=`Turn ${turn} of ${D.turns}: ${D.clocks[turn-1]}`;over();side();tip()}
 function zoom(f,cx=v.x+v.w/2,cy=v.y+v.h/2){const w=Math.min(Math.max(v.w*f,1500),D.W*1.3);f=w/v.w;v={x:cx-(cx-v.x)*f,y:cy-(cy-v.y)*f,w,h:v.h*f};view()}
-function fit(){v={x:-150,y:-150,w:D.W+300,h:D.H*1.07+300};view()}
+function fit(){const b=svg.getBoundingClientRect(),m=28*Math.max(D.W/Math.max(200,b.width-56),D.H/Math.max(200,b.height-56));v={x:-m,y:-m,w:D.W+2*m,h:D.H+2*m};view()}
 const at=e=>{const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());return[p.x,p.y]};
 const M=$('map'),pts=new Map();let moved=0,last=0;
 M.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY>0?1.2:1/1.2,...at(e))},{passive:false});
@@ -172,18 +184,19 @@ svg.addEventListener('pointermove',e=>{const o=pts.get(e.pointerId);if(!o)return
   if(pts.size===1){const dx=e.clientX-o[0],dy=e.clientY-o[1];moved+=Math.hypot(dx,dy);v.x-=dx*s;v.y-=dy*s;svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);sheet()}
   pts.set(e.pointerId,[e.clientX,e.clientY]);
   if(pts.size===2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(last)zoom(last/d,...at({clientX:(a[0]+b[0])/2,clientY:(a[1]+b[1])/2}));last=d;moved=99}});
-const up=e=>{if(!pts.delete(e.pointerId))return;last=0;if(moved<5&&e.type==='pointerup'){const t=document.elementsFromPoint(e.clientX,e.clientY).map(n=>n.closest&&n.closest('g.u')).find(Boolean);pick(t?t.dataset.id:null)}};
+const up=e=>{if(!pts.delete(e.pointerId))return;last=0;if(moved<5&&e.type==='pointerup'){const was=String(sq);const t=document.elementsFromPoint(e.clientX,e.clientY).map(n=>n.closest&&n.closest('g.u')).find(Boolean);sq=null;if(t||sel)pick(t?t.dataset.id:null,t&&t.dataset.k);else{const p=at(e),n=[Math.floor(p[0]/1024),Math.floor(p[1]/1024)];if(p[0]>=0&&p[1]>=0&&p[0]<D.W&&p[1]<D.H&&String(n)!==was)sq=n;over()}tip()}};
 const over_=e=>{if(e.pointerType==='touch'||pts.size)return;const t=e.target.closest&&e.target.closest('g.u'),id=t?t.dataset.id:null;if(id!==hov){hov=id;over()}};
 svg.addEventListener('pointerover',over_);svg.addEventListener('pointerleave',()=>{if(hov){hov=null;over()}});
 $('side').addEventListener('pointerover',e=>{if(e.pointerType==='touch')return;const b=e.target.closest('.unit'),id=b?b.dataset.id:null;if(id!==hov){hov=id;over()}});$('side').addEventListener('pointerleave',()=>{if(hov){hov=null;over()}});
 svg.addEventListener('pointerup',up);svg.addEventListener('pointercancel',up);
 $('side').addEventListener('click',e=>{const b=e.target.closest('.unit');if(b)pick(b.dataset.id)});
+$('tip').onclick=e=>{const b=e.target.closest('button');if(b){sq=null;tip();if(b.dataset.id)pick(b.dataset.id,b.dataset.k);else over()}};
 $('in').onclick=()=>zoom(1/1.5);$('out').onclick=()=>zoom(1.5);$('fit').onclick=fit;
 $('prev').onclick=()=>go(turn-1);$('next').onclick=()=>go(turn+1);$('turn').oninput=e=>go(+e.target.value);
-for(const i of ['l_hq','l_arrow','l_name','l_est'])$(i).onchange=over;$('l_map').onchange=()=>{ground();sheet()};for(const i of ['l_line','l_node'])$(i).onchange=ground;
-addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape')pick(null)});
+for(const i of ['l_hq','l_arrow','l_name','l_est','l_node'])$(i).onchange=over;$('l_map').onchange=()=>{ground();sheet()};$('l_line').onchange=ground;
+addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape'){sq=null;tip();pick(null)}});
 new ResizeObserver(()=>{sheet();over()}).observe(M);
-function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=hov=null;turn=1;for(const b of $('which').children)b.setAttribute('aria-pressed',b.dataset.key===D.key);$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
+function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=hov=sq=null;turn=1;for(const b of $('which').children)b.setAttribute('aria-pressed',b.dataset.key===D.key);$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
 $('title').hidden=!($('which').hidden=ALL.length<2);
 $('which').innerHTML=ALL.map(b=>{const m=b.title.match(/^(.*?),\s*(\d.*)$/);return `<button data-key="${esc(b.key)}" title="${esc(b.camp||b.title)}"><b>${esc(m?m[1]:b.title)}</b>${m?esc(m[2]):''}</button>`}).join('');
 $('which').onclick=e=>{const b=e.target.closest('button');if(b){if(location.hash.slice(1)===b.dataset.key||(!location.hash&&b.dataset.key===ALL[0].key&&D===ALL[0]))return;location.hash=b.dataset.key}};
