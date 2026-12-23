@@ -1,21 +1,27 @@
 r"""opkit - makes a Graviteam Tactics operation from one operation file (operation.json). Plain Python 3, no game tools.
 
+  opkit.py new <folder> --id --sw LAT,LON --squares C,R --start "YYYY-MM-DD HH:MM" --turns N --packs --base
+                                                  an empty operation file with the standing settings
   opkit.py templates <packs folder> [text]        formations that can be cloned, with their make-up
+  opkit.py lines   <operation.json> road=FILE[:LAYER[:FIELD=VALUE,VALUE]] river=... rail=... woods=...
+                                                  roads and rivers from GeoPackage or GeoJSON; crossings are worked out
   opkit.py check   <operation.json | x.campack2>  the engine's and the placement rules
   opkit.py preview <operation.json> [-o map.png] [--turn N]
+  opkit.py sheet   <operation.json> [-o units.html]  every unit with its place, evidence, recorded size and what the pack holds
   opkit.py build   <operation.json> [-o folder]   <id>_GER.campack2 and <id>_RUS.campack2, checked; writes nothing on an error
   opkit.py selftest <packs folder>                reading and writing finished packs gives back the same bytes
 
 The format of operation.json is in README.md. `packs` there names the folder of finished .campack2 files that formations
 are cloned from. Nothing here writes into the game folder.
 """
-import argparse, collections, datetime, glob, json, math, os, re, struct, sys, unicodedata
+import argparse, collections, datetime, glob, html, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gtpack as P
 from gtpack import Node, cell, fcc, unfcc
 
 SQ = 1024.0
+DEG = 111320.0                                  # metres in a degree, as the terrain tools count
 GER, USSR = fcc('GER'), fcc('USSR')            # side codes, also the owner codes of the map nodes
 SIDES = {'GER': (GER, 'GER', 'GER'), 'USSR': (USSR, 'USSR', 'RUS')}   # node owner, side field, pack suffix
 ROAD, RAIL, NOWAY = 1, 2, 3
@@ -89,6 +95,8 @@ class Op:
             if k not in d:
                 raise OpError(f'the operation file has no "{k}"')
         self.id = d['id']
+        self.sw = d['map'].get('sw')
+        self._metres(d)
         self.cols, self.rows = d['map']['squares']
         if self.cols % 2 or self.rows % 2:
             raise OpError('the map must have an even number of squares each way (a terrain cell is 2 x 2 squares)')
@@ -115,6 +123,20 @@ class Op:
             lines = json.load(open(os.path.join(self.dir, lines), encoding='utf-8'))
         self.lines = lines
 
+    def _metres(self, v):
+        """turn every {"lat": .., "lon": ..} into metres, in place"""
+        for k, x in (list(v.items()) if isinstance(v, dict) else enumerate(v)):
+            if isinstance(x, dict) and set(x) == {'lat', 'lon'}:
+                v[k] = self.metres(x['lat'], x['lon'])
+            elif isinstance(x, (dict, list)):
+                self._metres(x)
+
+    def metres(self, lat, lon):
+        if not self.sw:
+            raise OpError('positions in latitude and longitude need map.sw, the [lat, lon] of the south-west corner')
+        mid = self.d['map'].get('lat_mid') or self.sw[0] + self.d['map']['squares'][1] * SQ / 2 / DEG
+        return [round((lon - self.sw[1]) * DEG * math.cos(math.radians(mid)), 1), round((lat - self.sw[0]) * DEG, 1)]
+
     def path(self, p):
         return p if os.path.isabs(p) else os.path.join(self.dir, p)
 
@@ -126,18 +148,28 @@ class Op:
 
 
 # ================================================================ map graph
+def crowded(op):
+    """the inner squares that get four places instead of two: three or more units of both sides want to stand there at the start
+    (counted with four places everywhere), or map.four_places names the square"""
+    g = Graph(op, 4)
+    n = collections.Counter((g.nodes[j['node']]['x'], g.nodes[j['node']]['y']) for j in place(op, g) if 'node' in j and j['turn'] == 1)
+    out = {q for q, k in n.items() if k > 2} | {tuple(q) for q in op.d['map'].get('four_places', [])}
+    return {(x, y) for x, y in out if 0 < x < op.cols - 1 and 0 < y < op.rows - 1}
+
+
 class Graph:
-    def __init__(self, op):
+    def __init__(self, op, inner=None):
         self.op = op
-        self.inner = int(op.d['map'].get('nodes_inner', 2))
-        if self.inner not in (2, 4):
-            raise OpError('map.nodes_inner must be 2 (the game\'s own) or 4')
+        inner = inner or op.d['map'].get('nodes_inner', 'auto')
+        if inner not in (2, 4, 'auto'):
+            raise OpError('map.nodes_inner must be "auto", 2 or 4')
+        self.crowded = crowded(op) if inner == 'auto' else set()
         quarters = ((256, 256), (-256, -256), (-256, 256), (256, -256))   # dy counts southward
         self.nodes, by = [], collections.defaultdict(list)
         for y in range(op.rows):
             for x in range(op.cols):
                 edge = x in (0, op.cols - 1) or y in (0, op.rows - 1)
-                for dx, dy in quarters[:4 if edge else self.inner]:
+                for dx, dy in quarters[:4 if edge or inner == 4 or (x, y) in self.crowded else 2]:
                     mx, my = x * SQ + 512 + dx, op.H - (y * SQ + 512 + dy)
                     by[x, y].append(len(self.nodes))
                     self.nodes.append(dict(x=x, y=y, dx=dx, dy=dy, edge=int(edge), mx=mx, my=my, side=op.side_at(mx, my),
@@ -1046,17 +1078,17 @@ def check_pack(path):
             n = sum(count(r) for r in pool.rows) if pool else 0
             if n > a.get('max_squads'):
                 err(f'{a.name}: {n} squads, only {a.get("max_squads")} allowed')
-    # front
-    front = {'GER': set(), 'USSR': set()}
+    # battles start between battle groups that are neighbours; one step away they meet on the first move
+    nb = collections.defaultdict(set)
     for l, _ in links:
-        a, b = nodes[l[0]], nodes[l[1]]
-        if a[1][0] != b[1][0] and not a[0][3] and not b[0][3]:
-            for k in l[:2]:
-                front['GER' if nodes[k][1][0] == GER else 'USSR'].add(k)
-    for s, ks in front.items():
-        held = sum(1 for k in ks if any(is_group(a) for a in on.get(k, ())))
-        if ks and held < 0.25 * len(ks):
-            note(f'{s}: battle groups on {held} of {len(ks)} front places; few battles will start')
+        nb[l[0]].add(l[1])
+        nb[l[1]].add(l[0])
+    held = {k: nodes[k][1][0] for k in on if k in nb and any(is_group(a) for a in on[k])}
+    close = {k for k in held for j in set().union(*(nb[i] for i in nb[k])) if held.get(j, held[k]) != held[k]}
+    touch = {k for k in held for j in nb[k] if held.get(j, held[k]) != held[k]}
+    note(f'{len(touch)} battle groups touch the enemy at the start, {len(close)} are within one move')
+    if held and not close:
+        note('no battle group is within one move of the enemy: nothing will happen on the first turns')
         for k in ks:
             for a in on.get(k, ()):
                 if is_hq(a):
@@ -1095,6 +1127,7 @@ def check_pack(path):
     return out
 
 
+EVIDENCE = {'R', 'V', 'E'}
 HQ_BACK = {'regiment': 1500, 'artillery': 3500, 'division': 2500}
 
 
@@ -1102,7 +1135,7 @@ def check_op(op, g, jobs):
     """the placement rules, on the operation file"""
     out = []
     err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
-    cap = int(op.d.get('max_shift', 700))
+    cap, unmarked = int(op.d.get('max_shift', 700)), []
     for j in jobs:
         f = j['f']
         what = 'headquarters' if j['what'] == 'hq' else f'battle group {j["k"] + 1}'
@@ -1116,11 +1149,57 @@ def check_op(op, g, jobs):
             continue
         if j['shift'] > cap:
             note(f'{f["id"]}: {what} stands {j["shift"]:.0f} m from its position')
+        if (j['f']['hq_evidence'] if j['what'] == 'hq' and 'hq_evidence' in f else
+                j['f']['groups'][j['k']].get('evidence') if j['what'] == 'group' else None) not in EVIDENCE:
+            unmarked.append(f'{f["id"]} {what}')
         if j['what'] == 'hq' and j['turn'] == 1:
             n = g.nodes[j['node']]
             d = line_dist((n['mx'], n['my']), op.front)
             if d < HQ_BACK[f.get('level', 'regiment')]:
                 note(f'{f["id"]}: headquarters only {d:.0f} m behind the front')
+    if unmarked:
+        note(f'{len(unmarked)} positions without evidence (R recorded, V village or sector, E estimate): ' + ', '.join(unmarked[:6]) +
+             (' ...' if len(unmarked) > 6 else ''))
+    # what the person asked for on every map: headquarters behind their own units, every formation in a sector of its own
+    at = collections.defaultdict(lambda: dict(hq=None, group=[]))
+    for j in jobs:
+        if j['turn'] == 1 and 'node' in j:
+            n = g.nodes[j['node']]
+            q = (n['mx'], n['my'])
+            if j['what'] == 'hq':
+                at[j['f']['id']]['hq'] = q
+            else:
+                at[j['f']['id']]['group'].append(q)
+    for fid, a in at.items():
+        if a['hq'] and a['group']:
+            mine, own = line_dist(a['hq'], op.front), [line_dist(q, op.front) for q in a['group']]
+            if mine <= min(own):
+                err(f'{fid}: the headquarters stands in front of its battle groups ({mine:.0f} m from the front, they {min(own):.0f} m)')
+            elif mine < statistics.median(own):
+                note(f'{fid}: the headquarters stands in front of some of its battle groups')
+    line = [fid for fid, a in at.items() if len(a['group']) > 1 and op.by[fid].get('arm') != 'tank']
+    for x, y in itertools.combinations(line, 2):
+        if op.by[x]['side'] != op.by[y]['side']:
+            continue
+        p, q = (list(itertools.combinations(at[k]['group'], 2)) for k in (x, y))
+        if any(crosses(*u, *v) for u in p for v in q) or any(seg_dist(c, *u) < 400 for u in p for c in at[y]['group']) or \
+                any(seg_dist(c, *u) < 400 for u in q for c in at[x]['group']):
+            note(f'{x} and {y}: their battle groups are mixed, give each its own sector')
+    for w in op.d.get('defences', []):
+        nm = two(w.get('name', 'defences'))[0]
+        day = datetime.date.fromisoformat(w['date']) if w.get('date') else None
+        if day is None or abs((day - op.start.date()).days) > 3:
+            err(f'{nm}: recorded {w.get("date", "without a date")}, not evidence for {op.start.date()}; leave it out')
+        wrong = sum(op.side_at(*q) != w['side'] for q in w['line'])
+        if wrong * 2 > len(w['line']):
+            err(f'{nm}: {w["side"]} defences on enemy ground')
+    note(f'{len(g.crowded)} crowded inner squares have four places, the others two')
+    size = [f['id'] for f in op.forms if f.get('hq') and not f.get('size')]
+    if size:
+        note(f'{len(size)} formations without a recorded or estimated size: ' + ', '.join(size[:6]) + (' ...' if len(size) > 6 else ''))
+    stand = [f['id'] for f in op.forms if f.get('stand_in')]
+    if stand:
+        note(f'{len(stand)} stand-ins to replace when a better template exists: ' + ', '.join(stand))
     for f in op.forms:
         if f['groups'] and not f.get('hq'):
             err(f'{f["id"]}: battle groups but no headquarters position')
@@ -1152,6 +1231,16 @@ def check_op(op, g, jobs):
                 note(f'key points {two(kps[a]["name"])[0]} and {two(kps[b]["name"])[0]} are only {d:.0f} m apart')
     if not kps:
         err('no place has a "value", so the operation has no key point')
+    brief = op.d.get('text', {}).get('briefings', {})
+    for s_ in SIDES:
+        miss = [t for t in range(1, op.turns + 1) if not brief.get(str(t), {}).get(s_)]
+        if miss:
+            note(f'{s_}: {len(miss)} of {op.turns} turns have no briefing text' + ('' if len(miss) == op.turns else f' ({miss[0]} to {miss[-1]})'))
+        if not op.d.get('text', {}).get('background', {}).get(s_):
+            note(f'{s_}: no background text')
+    river = sum(math.dist(p, q) for l in op.lines.get('river', []) for p, q in zip(l, l[1:])) / 1000
+    if river > 3 * (len(op.lines.get('crossing', [])) + 1):
+        note(f'{river:.0f} km of river with {len(op.lines.get("crossing", []))} crossings: units can pass only there, add missing bridges and fords')
     if not op.lines.get('road'):
         note('no roads given: neighbours cannot join a battle along a road')
     return out
@@ -1198,6 +1287,8 @@ def preview(op, g, jobs, out, turn=1):
         d.ellipse([x - 2, y - 2, x + 2, y + 2], fill='#aaa38f')
     d.line([XY(*p) for p in op.front], fill='#222', width=4, joint='curve')
     col = {'GER': '#2f4f8f', 'USSR': '#b3261e'}
+    for w in op.d.get('defences', []):
+        d.line([XY(*p) for p in w['line']], fill=col[w['side']], width=2)
     lab, taken = [], []
     f1 = font(max(11, S // 8))
     for j in jobs:
@@ -1256,6 +1347,222 @@ def report(rows, head):
     if len(n) > 40:
         print(f'  ... and {len(n) - 40} more notes')
     return not e
+
+
+def cmd_new(a):
+    sw = [float(v) for v in a.sw.split(',')]
+    c, r = (int(v) for v in a.squares.split(','))
+    os.makedirs(a.folder, exist_ok=True)
+    out = os.path.join(a.folder, 'operation.json')
+    if os.path.exists(out):
+        raise OpError(f'{out} exists already')
+    W, H = c * SQ, r * SQ
+    d = dict(id=a.id, chapter=a.chapter or a.id, packs=a.packs, base=a.base,
+             map=dict(polygon=f'polygons\\{a.polygon or "TODO"}\\{a.polygon or "TODO"}.cfgpack', sw=sw, squares=[c, r], first_cell=[1, 1],
+                      nodes_inner='auto', lines='lines.json'),
+             start=a.start, turns=a.turns, hours_per_turn=4, weather='clear', front=[[0, H / 2], [W, H / 2]],
+             german_ground=[[0, H / 2], [W, H / 2], [W, 0], [0, 0]], air=dict(GER=[], USSR=[]), defences=[], places=[], formations=[], orders={},
+             text=dict(title=['', ''], chapter=['', ''], forces=dict(GER=['', ''], USSR=['', '']),
+                       background=dict(GER=['', ''], USSR=['', '']), briefings={}))
+    with open(out, 'w', encoding='utf-8') as fh:
+        json.dump(d, fh, ensure_ascii=False, indent=1)
+    with open(os.path.join(a.folder, 'lines.json'), 'w', encoding='utf-8') as fh:
+        json.dump({}, fh)
+    print('wrote', out, '- the front is a placeholder across the middle')
+
+
+def wkb(b):
+    """lines and outer rings of a GeoPackage geometry"""
+    flags = b[3]
+    o = 8 + (0, 32, 48, 48, 64)[flags >> 1 & 7]
+
+    def one(o):
+        e = '<' if b[o] else '>'
+        t = struct.unpack_from(e + 'I', b, o + 1)[0]
+        dim = 2 + {0: 0, 1: 1, 2: 1, 3: 2}[t % 10000 // 1000]
+        t, o, out = t % 1000, o + 5, []
+
+        def ring(o):
+            n = struct.unpack_from(e + 'I', b, o)[0]
+            v = struct.unpack_from(e + 'd' * n * dim, b, o + 4)
+            return [list(v[i:i + 2]) for i in range(0, len(v), dim)], o + 4 + 8 * n * dim
+        if t == 1:
+            return [], o + 8 * dim
+        if t == 2:
+            r, o = ring(o)
+            return [r], o
+        n = struct.unpack_from(e + 'I', b, o)[0]
+        o += 4
+        for k in range(n):
+            if t == 3:
+                r, o = ring(o)
+                out += [r] if k == 0 else []
+            else:
+                r, o = one(o)
+                out += r
+        return out, o
+    return one(o)[0]
+
+
+def read_layer(spec):
+    """FILE[:LAYER[:FIELD=VALUE,VALUE]] -> lines or outlines"""
+    m = re.match(r'(.+?\.(?:gpkg|geojson|json))(?::([^:]*))?(?::(\w+)=(.*))?$', spec, re.I)
+    if not m:
+        raise OpError(f'{spec}: give FILE.gpkg:LAYER:FIELD=VALUE or FILE.geojson')
+    path, layer, field, vals = m.groups()
+    vals = vals.split(',') if vals else None
+    if not os.path.exists(path):
+        raise OpError(f'{path} not found')
+    if path.lower().endswith('.gpkg'):
+        db = sqlite3.connect('file:' + os.path.abspath(path).replace('?', '%3f') + '?mode=ro&immutable=1', uri=True)
+        have = [r[0] for r in db.execute('select table_name from gpkg_contents')]
+        layer = layer or have[0]
+        if layer not in have:
+            raise OpError(f'{path} has no layer {layer}; there are: ' + ', '.join(have))
+        geom = db.execute('select column_name from gpkg_geometry_columns where table_name=?', (layer,)).fetchone()[0]
+        if field and field not in [r[1] for r in db.execute(f'pragma table_info("{layer}")')]:
+            raise OpError(f'{layer} has no field {field}')
+        q = f'select "{geom}" from "{layer}"' + (f' where "{field}" in ({",".join("?" * len(vals))})' if vals else '')
+        return [l for (b,) in db.execute(q, vals or []) if b for l in wkb(b)]
+    out = []
+    for f in json.load(open(path, encoding='utf-8'))['features']:
+        if vals and str(f['properties'].get(field)) not in vals:
+            continue
+        t, c = f['geometry']['type'], f['geometry']['coordinates']
+        out += {'LineString': lambda: [c], 'MultiLineString': lambda: c, 'Polygon': lambda: c[:1],
+                'MultiPolygon': lambda: [p[0] for p in c]}.get(t, list)()
+    return [[list(p[:2]) for p in l] for l in out]
+
+
+def thin(l, tol):
+    """leave out points that lie within tol of the line (Douglas-Peucker)"""
+    keep, todo = {0, len(l) - 1}, [(0, len(l) - 1)]
+    while todo:
+        a, b = todo.pop()
+        if b - a < 2:
+            continue
+        d, k = max((seg_dist(l[i], l[a], l[b]), i) for i in range(a + 1, b))
+        if d > tol:
+            keep.add(k)
+            todo += [(a, k), (k, b)]
+    return [[round(v) for v in l[i]] for i in sorted(keep)]
+
+
+def cut(a, b, c, d):
+    """where the segments ab and cd cross"""
+    rx, ry, sx, sy = b[0] - a[0], b[1] - a[1], d[0] - c[0], d[1] - c[1]
+    den = rx * sy - ry * sx
+    if den:
+        t, u = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / den, ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / den
+        if 0 <= t <= 1 and 0 <= u <= 1:
+            return [round(a[0] + t * rx), round(a[1] + t * ry)]
+
+
+def cmd_lines(a):
+    op = Op(a.file)
+    name = op.d['map'].get('lines')
+    name = name if isinstance(name, str) else 'lines.json'
+    new = collections.defaultdict(list)
+    for s in a.layers:
+        kind, _, spec = s.partition('=')
+        if kind not in ('road', 'rail', 'river', 'woods'):
+            raise OpError(f'{s}: start with road=, rail=, river= or woods=')
+        for l in read_layer(spec):
+            if all(abs(x) <= 180 and abs(y) <= 90 for x, y in l):
+                l = [op.metres(y, x) for x, y in l]
+            if kind == 'woods':
+                area = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(l, l[1:] + l[:1]))) / 2
+                if area >= 40000 and any(0 <= x <= op.W and 0 <= y <= op.H for x, y in l):
+                    new[kind].append([[min(max(x, 0), op.W), min(max(y, 0), op.H)] for x, y in thin(l, 25)])
+                continue
+            part = []
+            for p, q in zip(l, l[1:]):              # only the parts on the map
+                if all(0 <= v[0] <= op.W and 0 <= v[1] <= op.H for v in (p, q)):
+                    part = part or [p]
+                    part.append(q)
+                elif part:
+                    new[kind].append(thin(part, 15))
+                    part = []
+            if part:
+                new[kind].append(thin(part, 15))
+    lines = {**op.lines, **new}
+    seg = lambda k: [(p, q) for l in lines.get(k, []) for p, q in zip(l, l[1:])]
+    way, cross = seg('road') + seg('rail'), []
+    for c, d in seg('river'):
+        for p, q in way:
+            if max(p[0], q[0]) < min(c[0], d[0]) or min(p[0], q[0]) > max(c[0], d[0]) or max(p[1], q[1]) < min(c[1], d[1]) or min(p[1], q[1]) > max(c[1], d[1]):
+                continue
+            x = cut(p, q, c, d)
+            if x and all(math.hypot(x[0] - o[0], x[1] - o[1]) > 100 for o in cross):
+                cross.append(x)
+    for l in lines.get('road', []):                 # a road that stops at the bank is a ford or a bridge the tracing missed
+        for e in (l[0], l[-1]):
+            if any(seg_dist(e, *r) < 100 for r in seg('river')) and all(math.dist(e, o) > 300 for o in cross):
+                cross.append(e)
+    old = [c for c in op.lines.get('crossing', []) if all(math.hypot(c[0] - o[0], c[1] - o[1]) > 100 for o in cross)]
+    lines['crossing'] = old + cross
+    with open(os.path.join(op.dir, name), 'w', encoding='utf-8') as fh:
+        json.dump(lines, fh)
+    if op.d['map'].get('lines') != name:
+        raw = json.load(open(a.file, encoding='utf-8'))
+        raw['map']['lines'] = name
+        with open(a.file, 'w', encoding='utf-8') as fh:
+            json.dump(raw, fh, ensure_ascii=False, indent=1)
+    km = lambda k: sum(math.dist(p, q) for p, q in seg(k)) / 1000
+    print(f'{name}: roads {km("road"):.0f} km, railways {km("rail"):.0f} km, rivers {km("river"):.0f} km, '
+          f'{len(lines["crossing"])} crossings, {len(lines.get("woods", []))} woods')
+
+
+ARMS = {'53k43': '45 mm guns', '53k': '45 mm guns', 'atg': 'AT guns', 'atg_old': 'AT guns (older)', 'zis3': '76 mm guns', 'div_gun': 'divisional guns',
+        'pp27': '76 mm infantry guns', 'm30_m38': '122 mm howitzers', 'maxim': 'machine guns', 'mt50': '50 mm mortars', 'mt82': '82 mm mortars',
+        'ptr': 'AT rifles', 'dshk': 'heavy AA machine guns', 'ba64': 'armoured cars', 'jwillys': 'jeeps', 'm42': '45 mm guns M42', 'su85m': 'SU-85M',
+        'su76m': 'SU-76M', 'su122': 'SU-122', 'su152': 'SU-152', 'is2': 'IS-2', 't34_42': 'T-34-76', 't34_42l_uztm': 'T-34-76 (UZTM)', 't70_42': 'T-70',
+        'pz4gl': 'Pz IV', 'stug3f8': 'StuG III'}
+
+
+def cmd_sheet(a):
+    op = Op(a.file)
+    b = Build(op)
+    where = collections.defaultdict(list)
+    for j in b.jobs:
+        where[j['f']['id']].append(j)
+    ev = {'R': 'recorded', 'V': 'village or sector recorded', 'E': 'estimate'}
+    rows = {'GER': [], 'USSR': []}
+    txt = Texts(op)
+
+    def place_of(j, e):
+        t = f', turn {j["turn"]}' if j['turn'] > 1 else ''
+        n = g.nodes[j['node']] if 'node' in j else None
+        return html.escape(f'{txt.where(n["mx"], n["my"], 0) if n else "no place"} (square {n["x"]}, {n["y"]}){t}: {ev.get(e, "estimate")}' if n else 'no free place')
+    g = b.g
+    for f in op.forms:
+        mem = b.made[f['id']]['members']
+        sq = collections.Counter()
+        for p in mem:
+            for r in (p.kid('pool').rows if p.kid('pool') else []):
+                sq[re.sub(r'_[bcr]?com$', '', r[0][1])] += count(r)
+        arms = ', '.join(f'{v} {ARMS.get(re.sub("^(rn_)?(rkka|wer)_", "", k), re.sub("^(rn_)?(rkka|wer)_", "", k))}' for k, v in sorted(sq.items()) if not re.search(r'_(com_|squad|team|corr)', k))
+        inf = sum(v for k, v in sq.items() if re.search(r'_(com_|squad|team|corr)', k))
+        hq = ''.join(place_of(j, f.get('hq_evidence')) for j in where[f['id']] if j['what'] == 'hq')
+        bg = '<br>'.join(place_of(j, f['groups'][j['k']].get('evidence')) for j in where[f['id']] if j['what'] == 'group')
+        up = two(op.by[f['parent']]['name'])[0] if f.get('parent') else ''
+        rows[f['side']].append(''.join(f'<td>{c}</td>' for c in (
+            f'<b>{html.escape(two(f["name"])[0])}</b><br><small>{html.escape(up)}</small>', html.escape(f.get('size', '') or ('' if f.get('empty') else 'unknown')),
+            f'{len([p for p in mem if not is_group(p)])} platoons, {inf} squads' + (f'<br>{html.escape(arms)}' if arms else '') if mem else '', hq, bg,
+            html.escape(f.get('stand_in', '')))))
+    ti, c = two(op.d.get('text', {}).get('title', op.id))[0], op.start
+    page = [f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{html.escape(ti)}: units</title>',
+            '<style>body{font:15px/1.45 system-ui,sans-serif;max-width:1200px;margin:2em auto;padding:0 1em;color:#222;background:#fbfaf6}'
+            'table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #d8d3c4;padding:6px 8px;text-align:left;vertical-align:top}'
+            'th{background:#eeeadd}small{color:#666}div{overflow-x:auto}</style>',
+            f'<h1>{html.escape(ti)}, {c.day} {MONTH[c.month][0]} {c.year}, {c:%H:%M}</h1>']
+    for s, nm in (('USSR', 'Soviet side'), ('GER', 'German side')):
+        page.append(f'<h2>{nm}</h2><div><table><tr><th>Unit<th>Size in the records<th>In the game<th>Headquarters<th>Battle groups<th>Stand-in for</tr>' +
+                    ''.join(f'<tr>{r}</tr>' for r in rows[s]) + '</table></div>')
+    out = a.out or os.path.join(op.dir, f'{op.id}_units.html')
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(page))
+    print('wrote', out)
 
 
 def cmd_templates(a):
@@ -1334,6 +1641,12 @@ def cmd_selftest(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('new'); s.add_argument('folder')
+    for k in ('id', 'sw', 'squares', 'start', 'packs', 'base'):
+        s.add_argument('--' + k, required=True)
+    s.add_argument('--turns', type=int, required=True); s.add_argument('--chapter'); s.add_argument('--polygon')
+    s = sub.add_parser('lines'); s.add_argument('file'); s.add_argument('layers', nargs='+')
+    s = sub.add_parser('sheet'); s.add_argument('file'); s.add_argument('-o', '--out')
     s = sub.add_parser('templates'); s.add_argument('packs'); s.add_argument('text', nargs='?')
     s = sub.add_parser('check'); s.add_argument('file')
     s = sub.add_parser('preview'); s.add_argument('file'); s.add_argument('-o', '--out'); s.add_argument('--turn', type=int, default=1)
@@ -1342,7 +1655,7 @@ def main():
     a = ap.parse_args()
     try:
         ok = globals()['cmd_' + a.cmd](a)
-    except (OpError, OSError, ValueError, KeyError) as e:
+    except (OpError, OSError, ValueError, KeyError, sqlite3.Error) as e:
         print('ERROR', e)
         ok = False
     sys.exit(0 if ok in (None, True) else 1)

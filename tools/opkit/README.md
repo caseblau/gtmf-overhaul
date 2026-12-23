@@ -3,6 +3,9 @@
 Turns one text file, `operation.json`, into the two operation packs the game loads (`<id>_GER.campack2`, `<id>_RUS.campack2`, one for each side the player can choose). It needs Python 3; the preview also needs Pillow. It never writes into the game folder.
 
 ```
+python3 opkit.py new       <folder> --id 08_08_Name --sw LAT,LON --squares 14,14 --start "1944-08-08 10:00" --turns 21 --packs ../packs --base <pack>
+python3 opkit.py lines     <operation.json> road=FILE[:LAYER[:FIELD=VALUE,VALUE]] river=... rail=... woods=...
+python3 opkit.py sheet     <operation.json>              every unit: place, evidence, recorded size, what it has in the game
 python3 opkit.py templates <packs folder> [text]        formations that can be cloned
 python3 opkit.py check     <operation.json | x.campack2> rules of the engine and of placement
 python3 opkit.py preview   <operation.json> [-o map.png] [--turn N]
@@ -19,7 +22,7 @@ python3 opkit.py selftest  <packs folder>                read and write finished
 
 ## operation.json
 
-All positions are metres from the south-west corner of the map, `[x east, y north]`. A name is `["English", "Russian"]` or one text for both. Letters the game cannot show lose their marks.
+A position is `[x east, y north]` in metres from the south-west corner of the map, or `{"lat": 51.68, "lon": 21.31}` if `map.sw` is given. A name is `["English", "Russian"]` or one text for both. Letters the game cannot show lose their marks.
 
 | Field | Meaning |
 |---|---|
@@ -28,16 +31,19 @@ All positions are metres from the south-west corner of the map, `[x east, y nort
 | `packs` | folder of finished packs, relative to this file |
 | `base` | pack that supplies the frame and the two headquarters reserves |
 | `map.polygon` | terrain pack path |
+| `map.sw` | `[lat, lon]` of the south-west corner; `map.lat_mid` if the terrain uses another middle latitude |
 | `map.squares` | `[columns, rows]` of 1024 m squares, both even |
 | `map.first_cell` | first terrain cell, normally `[1, 1]` |
-| `map.nodes_inner` | places in an inner square: 2 as in the game, or 4 (not tried in the game) |
-| `map.lines` | `road`, `rail`, `river`, `woods` (lists of lines or outlines), `crossing` (points); or the name of a JSON file with them |
+| `map.nodes_inner` | `"auto"` (default): two places in an inner square, four where three or more units stand at the start. Or 2 or 4 for all. Edge squares always have four |
+| `map.four_places` | more squares with four places, `[[column, row]]` counted from 0 at the top left, as on the preview |
+| `map.lines` | `road`, `rail`, `river`, `woods` (lists of lines or outlines), `crossing` (points); or the name of a JSON file with them, which `lines` writes. A river without a crossing cannot be passed |
 | `start`, `turns`, `hours_per_turn` | `"1944-08-08 10:00"`, number of turns, 4 |
 | `weather` | `clear`, `cloudy`, `rain` or `fog`; or a list of turns + 1 values |
 | `front` | front line on the first turn |
 | `front_by_turn` | optional `{"5": [[x, y], ...]}`, for the briefing sketches only |
 | `german_ground` | outline of the German-held area on the first turn |
 | `air` | turns on which air support arrives, `{"GER": [2, 5], "USSR": [3]}` |
+| `defences` | trenches and works to compare with the units: `name`, `side`, `date`, `line`. Shown on the preview, not put in the game. An error if not recorded within three days of the start |
 | `places` | `name`, `at`, `kind` (`village`, `hamlet`, `height`), `value` (key point worth), `main` |
 | `formations` | see below |
 | `orders` | `{"3": [["attack", "formation id", x, y]]}`; `attack` or `move`. Drawn on the sketches and followed by the computer |
@@ -58,6 +64,9 @@ The end-of-turn text says "Historically" followed by the orders, so orders shoul
 | `hq`, `turn` | headquarters position, turn of arrival (1 = there from the start) |
 | `groups` | battle groups: `at`, `turn`, `name`, `evidence` |
 | `support` | up to two formations (three without a parent) whose platoons may join its battle groups |
+| `size` | what the records say, for example `"1046 men, 7 Aug"`; for the unit list |
+| `stand_in` | what is wrong with the template, if it only comes close |
+| `hq_evidence` | as `evidence` |
 | `strength` | four values from 0 to 1 that replace the template's |
 | `vehicles` | `{"rn_rkka_t34_42": 24}`, total with command vehicles |
 | `swap` | `{"old squad": "new squad"}` |
@@ -72,9 +81,11 @@ The end-of-turn text says "Historically" followed by the orders, so orders shoul
 * A formation with battle groups needs its headquarters on the map.
 * Units that arrive later appear on an edge square of their own side.
 * Every platoon in a battle group exists, and is in one battle group only.
-* Headquarters stand behind the front: regiment about 2 km, division 3.5 km, artillery 4 km (a note, not an error).
+* A headquarters in front of all its battle groups is an error; in front of some of them a note. So is one nearer the front than usual: regiment about 2 km, division 3.5 km, artillery 4 km.
+* Battle groups of two formations should not be mixed.
+* Every position has its evidence, every formation a size, every turn a briefing (notes).
 * Key points lie at least 1500 m apart (a note).
 
-Positions are taken as given and moved only to the nearest free place. Battles start where battle groups of both sides are neighbours, so the note "battle groups on 10 of 57 front places" means few battles.
+Positions are taken as given and moved only to the nearest free place. Battles start where battle groups of both sides are neighbours. The build says how many are at the start and how many are within one move.
 
 No pack made with this tool has been played in the game yet.
