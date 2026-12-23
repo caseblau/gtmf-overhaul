@@ -1041,7 +1041,9 @@ class Build:
         root.kid('mg_nodes').rows = rows
         root.kid('mg_links').rows = [[cell(P.K_ARR, (i, j, 1 if g.nodes[i]['edge'] != g.nodes[j]['edge'] else 2, k)), cell(P.K_VEC, c)]
                                      for i, j, c, k in g.links]
-        root.kid('tac_limits').rows = []
+        # ... and a row for every platoon it binds: (marker, (platoon, side of the line))
+        root.kid('tac_limits').rows = [[cell(P.K_STR, b['name']), cell(P.K_ARR, (q0.get('uid'), b['flag'][info['f']['id']], 0, 0))]
+                                       for b in limits(op) for q0, info in self.act if info.get('f') and info['f']['id'] in b['flag']]
         text = {l: dict(v) for l, v in self.text.items()}
 
         def say(key, pair):
@@ -1056,6 +1058,12 @@ class Build:
             marks.append([cell(P.K_VEC, (x % 2048, 0, y % 2048)), cell(P.K_VEC, (130 if h else 40 + 14 * len(nm[0]), 0, 110)),
                           cell(P.K_ARR, (c0 + int(x // 2048), r0 + int(y // 2048), 2 if h else 3 if p.get('value', 0) >= 4 or p.get('main') else 1, 1)),
                           cell(P.K_STR, key)])
+        # boundaries: a marker gives the line, as in the game's operations of 17 July (new version) and October 1941
+        bound = limits(op)
+        for b in bound:
+            x, y = min(max(b['mid'][0], 1), op.W - 1), op.H - min(max(b['mid'][1], 1), op.H - 1)
+            marks.append([cell(P.K_VEC, (x % 2048, 0, y % 2048)), cell(P.K_VEC, (500, 0, 25, math.atan2(b['u'][0], -b['u'][1]))),
+                          cell(P.K_ARR, (c0 + int(x // 2048), r0 + int(y // 2048), 3, 2)), cell(P.K_STR, b['name'])])
         root.kid('tac_markers').rows = marks
         # weather and briefing of every turn
         w = op.d.get('weather', 'clear')
@@ -1114,6 +1122,51 @@ class Build:
 # ================================================================ briefings
 LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_ita', 'loc_fra', 'loc_spa', 'loc_bra', 'loc_por', 'loc_pol', 'loc_cze']
 STAMP = re.compile(r'^\s*\d{1,2}[:.]\d{2}(\s*(h|ч\.?))?\s*,\s*\d{1,2}\.?\s+[^\s.,]+\s*(\d{4}\s*(г\.?)?)?\s*[.:]\s*')
+
+
+def limits(op):
+    """the boundaries as the game enforces them (read in its program, routine 1800da5e0): a boundary is ONE straight line
+    across the whole map, given by a marker (a point and an angle), and a row for every platoon it binds, with the side of
+    the line that platoon must keep to. The computer then never chooses a target node on the other side.
+    Here: the straight line from the first to the last point of "line"; every formation under an id of "between" (or of
+    "keeps", for a line that binds formations on one side only) is bound to the side on which most groups of that named
+    formation stand.
+    Returns [dict(name, mid, u, flag={formation id: 0 or 1}, astride=[ids], bend=metres)]."""
+    out = []
+    for k, b in enumerate(op.d.get('boundaries', [])):
+        line = [tuple(q[:2]) for q in b.get('line', [])]
+        if len(line) < 2 or b.get('drawn_only'):
+            continue
+        (ax, ay), (bx, by) = line[0], line[-1]
+        L = math.hypot(bx - ax, by - ay)
+        if L < 1:
+            continue
+        u = ((bx - ax) / L, (by - ay) / L)
+        right = lambda x, y: (x - ax) * u[1] - (y - ay) * u[0]     # > 0: right of the line, looking from its first point to its last
+        tops, flag, astride, r = list(dict.fromkeys(b.get('between', []) + b.get('keeps', []))), {}, [], collections.defaultdict(dict)
+        for f in op.forms:
+            at = [g['at'] for g in f.get('groups', []) if isinstance(g.get('at'), (list, tuple))]
+            if isinstance(f.get('hq'), (list, tuple)):
+                at.append(f['hq'])
+            q = f
+            while q:                                               # the nearest formation above that the boundary names
+                if q['id'] in tops:
+                    r[q['id']][f['id']] = [right(*v[:2]) for v in at]
+                    break
+                q = op.by.get(q.get('parent'))
+        for top, under in r.items():                               # a whole formation keeps to the side of most of its groups
+            every = [v for vs in under.values() for v in vs]
+            if not every:
+                continue
+            keep = 0 if sum(v > 0 for v in every) * 2 >= len(every) else 1     # the game: 0 keeps to the right, 1 to the left
+            for fid, vs in under.items():
+                flag[fid] = keep
+                if any((v < -150) if keep == 0 else (v > 150) for v in vs):
+                    astride.append(fid)
+        bend = max(abs(right(x, y)) for x, y in line)
+        out.append(dict(name=f'bnd_{k + 1:02d}', own=two(b.get('name', f'boundary {k + 1}'))[0], mid=((ax + bx) / 2, (ay + by) / 2), u=u,
+                        flag=flag, astride=astride, bend=bend, right=right))
+    return out
 
 
 def drawn_sketches(op):
@@ -1531,6 +1584,28 @@ def check_pack(path, squads=None):
     user = pk.camp.get('user_side')
     c0, r0, c1, r1 = pk.camp.get('camp_area')
     cols, rows = (c1 - c0 + 1) * 2, (r1 - r0 + 1) * 2
+    # boundaries: every row names a marker and a platoon, and the platoon starts on the side it is held to
+    if root.kid('tac_limits') is not None and root.kid('tac_limits').rows:
+        marks = {r[3]: r for r in root.kid('tac_markers').table()}
+        pos_ = {r[0][0]: r for r in root.kid('plat_pos').table()}
+        lost, wrong, n = set(), 0, 0
+        for name, (uid, flag, _, _) in root.kid('tac_limits').table():
+            m, q = marks.get(name), pos_.get(uid)
+            if m is None or q is None:
+                lost.add(name if m is None else f'platoon {uid}')
+                continue
+            n += 1
+            if q[0][3] < 0:
+                continue
+            nd = nodes[q[0][3]]
+            dx = nd[0][0] * 1024 + 512 + nd[3][0] - ((m[2][0] - c0) * 2048 + m[0][0])
+            dz = nd[0][1] * 1024 + 512 + nd[3][2] - ((m[2][1] - r0) * 2048 + m[0][2])
+            side_ = -math.cos(m[1][3]) * dx + math.sin(m[1][3]) * dz          # the game's test; z counts from the north
+            wrong += (side_ if not flag & 1 else -side_) < -150
+        if lost:
+            err(f'boundary rows without their marker or platoon: {", ".join(sorted(lost)[:6])}')
+        note(f'boundaries: {len({r[0] for r in root.kid("tac_limits").table()})} lines bind {n} platoon rows' +
+             (f'; {wrong} platoons start on the wrong side of their line' if wrong else ''))
     if len(names) != len(acts):
         err('two platoons have the same name')
     uids = collections.Counter(a.get('uid') for a in acts)
@@ -2071,6 +2146,18 @@ def check_op(op, g, jobs):
             if best is None or d < best[0]:
                 best = (d, (bx - ax) * (y - ay) - (by - ay) * (x - ax))
         return best[1]
+    for b in limits(op):
+        if not b['flag']:
+            note(f'boundary {b["own"]}: binds nobody (no formation of "between" or "keeps" stands on the map)')
+        if b['bend'] > 400:
+            note(f'boundary {b["own"]}: the game knows only one straight line across the whole map; the drawn line leaves it by '
+                 f'{b["bend"]:.0f} m. Give the two ends so that the straight line fits, or split the formations ("keeps")')
+        if b['astride']:
+            note(f'boundary {b["own"]}: has groups beyond it at the start; they are held to the side of their formation and cannot move on where they stand: ' + ', '.join(b['astride']))
+        for t in sorted(op.orders):
+            for o in op.orders[t]:
+                if len(o) == 4 and o[1] in b['flag'] and (b['right'](o[2], o[3]) > 0) != (b['flag'][o[1]] == 0) and abs(b['right'](o[2], o[3])) > 150:
+                    note(f'turn {t}: {o[1]} is ordered to {o[2]:.0f}, {o[3]:.0f}, beyond the straight boundary {b["own"]}: the game will not let it go there')
     crossed = []
     for b in op.d.get('boundaries', []):
         line = [tuple(q[:2]) for q in b.get('line', [])]
