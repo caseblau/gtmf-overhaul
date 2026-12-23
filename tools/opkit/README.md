@@ -77,4 +77,4 @@ The end-of-turn text says "Historically" followed by the orders, so orders shoul
 
 Positions are taken as given and moved only to the nearest free place. Battles start where battle groups of both sides are neighbours, so the note "battle groups on 10 of 57 front places" means few battles.
 
-No pack made with this tool has been played yet. Try the first one in the game before making more.
+No pack made with this tool has been played in the game yet.
