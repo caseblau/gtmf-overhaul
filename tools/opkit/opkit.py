@@ -1,0 +1,1352 @@
+r"""opkit - makes a Graviteam Tactics operation from one operation file (operation.json). Plain Python 3, no game tools.
+
+  opkit.py templates <packs folder> [text]        formations that can be cloned, with their make-up
+  opkit.py check   <operation.json | x.campack2>  the engine's and the placement rules
+  opkit.py preview <operation.json> [-o map.png] [--turn N]
+  opkit.py build   <operation.json> [-o folder]   <id>_GER.campack2 and <id>_RUS.campack2, checked; writes nothing on an error
+  opkit.py selftest <packs folder>                reading and writing finished packs gives back the same bytes
+
+The format of operation.json is in README.md. `packs` there names the folder of finished .campack2 files that formations
+are cloned from. Nothing here writes into the game folder.
+"""
+import argparse, collections, datetime, glob, json, math, os, re, struct, sys, unicodedata
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gtpack as P
+from gtpack import Node, cell, fcc, unfcc
+
+SQ = 1024.0
+GER, USSR = fcc('GER'), fcc('USSR')            # side codes, also the owner codes of the map nodes
+SIDES = {'GER': (GER, 'GER', 'GER'), 'USSR': (USSR, 'USSR', 'RUS')}   # node owner, side field, pack suffix
+ROAD, RAIL, NOWAY = 1, 2, 3
+HAMLET, HEIGHT, WOODS, VILLAGE = 1, 2, 16, 32
+KINDS = {'hamlet': HAMLET, 'height': HEIGHT, 'village': VILLAGE}
+# which platoon may stand in which slot of a battle group (every slot of nine finished operations)
+SLOT = {'UNI': ('UNI', 'SUP'), 'COM': ('COMC', 'COM'), 'SUP': ('SUP', 'CTRL', 'SUPM'), 'STR': ('STR', 'SUPM'),
+        'SCT': ('SCT', 'CTRL'), 'SUPM': ('SUPM',)}
+TOP = ('p_ra_rgk', 'p_we_okh')                  # the two headquarters reserves: never removed
+WEATHER = {'clear', 'cloudy', 'rain', 'fog'}       # as in the finished operations
+MONTH = [None, ('January', 'января'), ('February', 'февраля'), ('March', 'марта'), ('April', 'апреля'), ('May', 'мая'),
+         ('June', 'июня'), ('July', 'июля'), ('August', 'августа'), ('September', 'сентября'), ('October', 'октября'),
+         ('November', 'ноября'), ('December', 'декабря')]
+
+
+class OpError(Exception):
+    pass
+
+
+def fold(s):
+    """text the game's 8-bit code page can hold: Polish and German letters without their marks"""
+    for a, b in (('ł', 'l'), ('Ł', 'L'), ('ä', 'ae'), ('ö', 'oe'), ('ü', 'ue'), ('Ä', 'Ae'), ('Ö', 'Oe'), ('Ü', 'Ue'), ('ß', 'ss')):
+        s = s.replace(a, b)
+    out = []
+    for ch in s:
+        try:
+            ch.encode('cp1251')
+            out.append(ch)
+        except UnicodeEncodeError:
+            out.append(''.join(c for c in unicodedata.normalize('NFKD', ch) if ord(c) < 128) or '?')
+    return ''.join(out)
+
+
+def two(v):
+    """[English, Russian] from a pair or one text"""
+    return [fold(v), fold(v)] if isinstance(v, str) else [fold(v[0]), fold(v[1] if len(v) > 1 and v[1] else v[0])]
+
+
+def inside(poly, x, y):
+    c = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            c = not c
+    return c
+
+
+def seg_dist(p, a, b):
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    L = ax * ax + ay * ay
+    t = 0 if not L else max(0, min(1, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / L))
+    return math.hypot(p[0] - a[0] - t * ax, p[1] - a[1] - t * ay)
+
+
+def line_dist(p, line):
+    return min((seg_dist(p, a, b) for a, b in zip(line, line[1:])), default=1e9)
+
+
+def crosses(a, b, c, d):
+    o = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return (o(a, b, c) > 0) != (o(a, b, d) > 0) and (o(c, d, a) > 0) != (o(c, d, b) > 0)
+
+
+# ================================================================ operation file
+class Op:
+    """operation.json; all coordinates are metres from the south-west corner of the map, x east, y north"""
+
+    def __init__(self, path):
+        self.dir = os.path.dirname(os.path.abspath(path))
+        d = self.d = json.load(open(path, encoding='utf-8'))
+        for k in ('id', 'chapter', 'packs', 'base', 'map', 'start', 'turns', 'german_ground', 'front', 'formations'):
+            if k not in d:
+                raise OpError(f'the operation file has no "{k}"')
+        self.id = d['id']
+        self.cols, self.rows = d['map']['squares']
+        if self.cols % 2 or self.rows % 2:
+            raise OpError('the map must have an even number of squares each way (a terrain cell is 2 x 2 squares)')
+        self.W, self.H = self.cols * SQ, self.rows * SQ
+        self.start = datetime.datetime.strptime(d['start'], '%Y-%m-%d %H:%M')
+        self.turns, self.hours = int(d['turns']), int(d.get('hours_per_turn', 4))
+        self.front, self.ground = d['front'], d['german_ground']
+        self.places = d.get('places', [])
+        self.forms = d['formations']
+        self.by = {}
+        for f in self.forms:
+            if f['id'] in self.by:
+                raise OpError(f'formation {f["id"]} is listed twice')
+            if f.get('side') not in SIDES:
+                raise OpError(f'{f["id"]}: side must be GER or USSR')
+            for k in ('from', 'name'):
+                if k not in f:
+                    raise OpError(f'{f["id"]}: no "{k}"')
+            self.by[f['id']] = f
+            f.setdefault('groups', [])
+        self.orders = {int(t): v for t, v in d.get('orders', {}).items()}
+        lines = d['map'].get('lines', {})
+        if isinstance(lines, str):
+            lines = json.load(open(os.path.join(self.dir, lines), encoding='utf-8'))
+        self.lines = lines
+
+    def path(self, p):
+        return p if os.path.isabs(p) else os.path.join(self.dir, p)
+
+    def side_at(self, x, y):
+        return 'GER' if inside(self.ground, x, y) else 'USSR'
+
+    def clock(self, t):
+        return self.start + datetime.timedelta(hours=self.hours * (t - 1))
+
+
+# ================================================================ map graph
+class Graph:
+    def __init__(self, op):
+        self.op = op
+        self.inner = int(op.d['map'].get('nodes_inner', 2))
+        if self.inner not in (2, 4):
+            raise OpError('map.nodes_inner must be 2 (the game\'s own) or 4')
+        quarters = ((256, 256), (-256, -256), (-256, 256), (256, -256))   # dy counts southward
+        self.nodes, by = [], collections.defaultdict(list)
+        for y in range(op.rows):
+            for x in range(op.cols):
+                edge = x in (0, op.cols - 1) or y in (0, op.rows - 1)
+                for dx, dy in quarters[:4 if edge else self.inner]:
+                    mx, my = x * SQ + 512 + dx, op.H - (y * SQ + 512 + dy)
+                    by[x, y].append(len(self.nodes))
+                    self.nodes.append(dict(x=x, y=y, dx=dx, dy=dy, edge=int(edge), mx=mx, my=my, side=op.side_at(mx, my),
+                                           flags=0, kp=0, uid=-1, who=None))
+        self.by = by
+        self.links, self.at = [], [[] for _ in self.nodes]
+        for i, a in enumerate(self.nodes):
+            for ddx in (-1, 0, 1):
+                for ddy in (-1, 0, 1):
+                    for j in by.get((a['x'] + ddx, a['y'] + ddy), ()):
+                        d = math.hypot(a['mx'] - self.nodes[j]['mx'], a['my'] - self.nodes[j]['my'])
+                        if j > i and d <= 1100:
+                            self.at[i].append(len(self.links))
+                            self.at[j].append(len(self.links))
+                            self.links.append([i, j, d / 1000, 0])
+        if max(map(len, self.at)) > 32:
+            raise OpError('a node has more than 32 links')
+        self._terrain()
+        self._link_kinds()
+
+    def nearest(self, x, y, ok):
+        best = min(((math.hypot(n['mx'] - x, n['my'] - y), j) for j, n in enumerate(self.nodes) if ok(n)), default=None)
+        return best
+
+    def _terrain(self):
+        for poly in self.op.lines.get('woods', []):
+            for n in self.nodes:
+                if inside(poly, n['mx'], n['my']):
+                    n['flags'] |= WOODS
+        for p in self.op.places:
+            x, y = p['at']
+            sq = self.by.get((int(x // SQ), int((self.op.H - y) // SQ)), ())
+            for j in sq:
+                self.nodes[j]['flags'] |= KINDS[p.get('kind', 'village')]
+            if p.get('value'):
+                got = self.nearest(x, y, lambda n: not n['edge'])
+                n = self.nodes[got[1]]
+                n['kp'] = max(n['kp'], int(p['value']))
+
+    def _trace(self, line, kind):
+        pts = []
+        for (x0, y0), (x1, y1) in zip(line, line[1:]):
+            k = max(1, int(math.hypot(x1 - x0, y1 - y0) / 60))
+            pts += [(x0 + (x1 - x0) * s / k, y0 + (y1 - y0) * s / k) for s in range(k)]
+        pts.append(tuple(line[-1]))
+        chain = []
+        for x, y in pts:
+            c, r = int(x // SQ), int((self.op.H - y) // SQ)
+            near = [(math.hypot(self.nodes[j]['mx'] - x, self.nodes[j]['my'] - y), j)
+                    for a in (-1, 0, 1) for b in (-1, 0, 1) for j in self.by.get((c + a, r + b), ())]
+            j = min(near)[1] if near and min(near)[0] < 700 else None
+            if chain and chain[-1] == j:
+                continue
+            if len(chain) > 1 and chain[-2] == j:       # there and back across a border between two nodes
+                chain.pop()
+                continue
+            chain.append(j)
+        i = 0
+        while i < len(chain) - 1:
+            a = chain[i]
+            step = 1
+            if a is not None:
+                to = {l[0] + l[1] - a: l for l in (self.links[k] for k in self.at[a])}
+                for s in (3, 2, 1):
+                    if i + s < len(chain) and None not in chain[i:i + s + 1] and chain[i + s] in to:
+                        to[chain[i + s]][3] = kind
+                        step = s
+                        break
+            i += step
+
+    def _link_kinds(self):
+        for l in self.op.lines.get('rail', []):
+            self._trace(l, RAIL)
+        for l in self.op.lines.get('road', []):
+            self._trace(l, ROAD)
+        rivers = [(a, b) for l in self.op.lines.get('river', []) for a, b in zip(l, l[1:])]
+        cross = self.op.lines.get('crossing', [])
+        for l in self.links:
+            if l[3]:
+                continue
+            a, b = ((self.nodes[k]['mx'], self.nodes[k]['my']) for k in l[:2])
+            lo, hi = (min(a[0], b[0]), min(a[1], b[1])), (max(a[0], b[0]), max(a[1], b[1]))
+            for c, d in rivers:
+                if max(c[0], d[0]) < lo[0] or min(c[0], d[0]) > hi[0] or max(c[1], d[1]) < lo[1] or min(c[1], d[1]) > hi[1]:
+                    continue
+                if crosses(a, b, c, d):
+                    if not any(seg_dist(q, a, b) < 300 for q in cross):
+                        l[3] = NOWAY
+                    break
+
+    def front_nodes(self, side=None):
+        out = set()
+        for i, j, _, _ in self.links:
+            a, b = self.nodes[i], self.nodes[j]
+            if a['side'] != b['side'] and not a['edge'] and not b['edge']:
+                out |= {i, j}
+        return {k for k in out if side is None or self.nodes[k]['side'] == side}
+
+
+def place(op, g):
+    """every headquarters and battle group on the free node of its own side nearest its position; shortest moves first"""
+    jobs = []
+    for f in op.forms:
+        turn = int(f.get('turn', 1))
+        if f.get('hq'):
+            jobs.append(dict(f=f, what='hq', k=0, at=f['hq'], turn=turn))
+        for k, b in enumerate(f['groups']):
+            jobs.append(dict(f=f, what='group', k=k, at=b['at'], turn=int(b.get('turn', turn))))
+    pairs = []
+    for i, j in enumerate(jobs):
+        late = j['turn'] > 1
+        for k, n in enumerate(g.nodes):
+            if n['side'] == j['f']['side'] and (n['edge'] or not late):
+                d = math.hypot(n['mx'] - j['at'][0], n['my'] - j['at'][1])
+                pairs.append((late, d, i, k))
+    pairs.sort()
+    done = set()
+    for late, d, i, k in pairs:
+        if i in done or g.nodes[k]['who'] is not None:
+            continue
+        done.add(i)
+        jobs[i].update(node=k, shift=d)
+        g.nodes[k]['who'] = i
+    return jobs
+
+
+# ================================================================ template formations
+class Library:
+    def __init__(self, folder):
+        self.files = {}
+        for p in sorted(glob.glob(os.path.join(folder, '**', '*.campack2'), recursive=True)):
+            self.files.setdefault(os.path.basename(p)[:-9], p)
+        if not self.files:
+            raise OpError(f'no .campack2 files under {folder}')
+        self.packs = {}
+
+    def pack(self, name):
+        if name not in self.files:
+            raise OpError(f'template pack {name} not found; there are: {", ".join(self.files)}')
+        if name not in self.packs:
+            self.packs[name] = Pack(self.files[name])
+        return self.packs[name]
+
+    def squads(self):
+        s = set()
+        for name in self.files:
+            for n in P.walk(self.pack(name).root):
+                if n.name == 'pool':
+                    s |= {r[0][1] for r in n.rows}
+        return s
+
+
+class Pack:
+    def __init__(self, path):
+        self.items = P.read_pack(path)
+        self.blob = {(n, l): d for n, _, l, d in self.items}
+        self.name, self.root = P.load(self.blob['desc', 'loc_def'])
+        self.text = {l: P.load_text(self.blob['text', 'loc_' + l])[1] for l in ('eng', 'rus')}
+        self.T = {l: dict(v) for l, v in self.text.items()}
+        self.camp = self.root.kids[0]
+        self.res = self.root.kid('reserves')
+        self.act = self.root.kid('act_platoons')
+        self.members = collections.defaultdict(list)
+        for a in self.act.kids:
+            self.members[a.get('pool')].append(a)
+
+
+def is_hq(p):
+    return p.kid('slots') is None and p.get('code') & 0xfff == 0 and unfcc(p.get('real_type')) == 'CAMP'
+
+
+def is_group(p):
+    return p.kid('slots') is not None
+
+
+def count(row):
+    return row[1][1][0]
+
+
+# ================================================================ build
+class Build:
+    def __init__(self, op):
+        self.op, self.notes = op, []
+        self.lib = Library(op.path(op.d['packs']))
+        self.base = self.lib.pack(op.d['base'])
+        self.known = self.lib.squads()
+        self.g = Graph(op)
+        self.jobs = place(op, self.g)
+        lost = [j for j in self.jobs if 'node' not in j]
+        if lost:
+            raise OpError('no free node for ' + ', '.join(f'{j["f"]["id"]} {j["what"]}' for j in lost))
+        self.text = {'eng': {}, 'rus': {}}
+        self.uids, self.codes, self.names, self.made, self.ai = set(), set(), set(), {}, {}
+        self.res, self.act = [], []
+        self._reserves()
+        self._formations()
+        self._slots()
+
+    # ---- text
+    def say(self, key, pair):
+        if len(key) > 31:
+            raise OpError(f'text key longer than 31 characters: {key}')
+        for l, v in zip(('eng', 'rus'), pair):
+            self.text[l][key] = [fold(x) for x in (v if isinstance(v, list) else [v])]
+
+    # ---- the two headquarters reserves with the air support
+    def _reserves(self):
+        air = self.op.d.get('air', {})
+        for f in self.base.res.kids:
+            if f.name not in TOP:
+                continue
+            self.res.append(f.copy())
+            self.codes.add(f.get('code'))
+            self.ai[f.name] = f.get('ai') if f.get('ai') != fcc('USER') else fcc('RGK' if 'ra' in f.name else 'OKH')
+            side = 'USSR' if f.name == TOP[0] else 'GER'
+            src = [p for p in self.base.members[f.name] if unfcc(p.get('real_type')) == 'AIR']
+            want = air.get(side, [])
+            if len(want) > len(src):
+                self.notes.append(f'air support {side}: {len(want)} asked, the base pack has {len(src)}')
+            for p, t in zip(src, want):
+                q = p.copy()
+                self.uids.add(q.get('uid'))
+                self.names.add(q.name)
+                self.act.append((q, dict(arrive=int(t))))
+
+    def _code(self):
+        c = next(c for c in range(1, 4096) if c not in self.codes)
+        self.codes.add(c)
+        return c
+
+    def _high(self):
+        """a free upper part for the unit numbers of one formation"""
+        used = {u >> 12 for u in self.uids}
+        h = 0x400 + 16 * len(self.res)
+        while h in used:
+            h += 1
+        return h
+
+    def _name(self, n):
+        n = n[:31]
+        k, m = 2, n
+        while m in self.names:
+            m = f'{n[:31 - len(str(k))]}{k}'
+            k += 1
+        self.names.add(m)
+        return m
+
+    # ---- formations
+    def _formations(self):
+        order, left = [], list(self.op.forms)
+        while left:
+            ready = [f for f in left if not f.get('parent') or f['parent'] in {o['id'] for o in order}]
+            if not ready:
+                raise OpError('parent formation missing or circular: ' + ', '.join(f['id'] for f in left))
+            order += ready
+            left = [f for f in left if f not in ready]
+        for n, f in enumerate(order):
+            self._formation(n, f)
+
+    def _formation(self, n, f):
+        fid, side = f['id'], f['side']
+        try:
+            pname, tname = f['from'].split(':')
+        except (KeyError, ValueError):
+            raise OpError(f'{fid}: "from" must be "<pack>:<formation>"')
+        tp = self.lib.pack(pname)
+        T = tp.res.kid(tname)
+        if T is None:
+            raise OpError(f'{fid}: no formation {tname} in {pname}')
+        if T.get('side') != fcc(side):
+            raise OpError(f'{fid}: template {tname} is on the other side')
+        F = T.copy()
+        F.name = 'p_' + fid
+        names = two(f['name'])
+        F.set('name', 'op_' + fid)
+        self.say('op_' + fid, names)
+        F.set('parent', 'p_' + f['parent'] if f.get('parent') else '')
+        F.set('ext_code', int(re.sub(r'\D', '', f['name'] if isinstance(f['name'], str) else f['name'][0])[:4] or 0))
+        F.set('code', self._code())
+        ai = f.get('ai') or f'{side[0]}{n:02X}'
+        if len(ai) > 4 or fcc(ai) in self.ai.values():
+            raise OpError(f'{fid}: AI name {ai} is used twice or longer than 4 characters')
+        self.ai[F.name] = fcc(ai)
+        self.res.append(F)
+        members = [] if f.get('empty') else tp.members[tname]
+        keep, drop = f.get('keep'), f.get('drop')
+        members = [p for p in members if is_hq(p) or is_group(p) or
+                   (not keep or re.search(keep, p.name)) and not (drop and re.search(drop, p.name))]
+        groups = [p for p in members if is_group(p)]
+        want = f['groups']
+        if want and not groups:
+            raise OpError(f'{fid}: template {tname} has no battle group to clone')
+        if f.get('hq') and not any(is_hq(p) for p in members):
+            raise OpError(f'{fid}: template {tname} has no headquarters')
+        hi, made, tmap = self._high(), [], {}
+        plain = [p for p in members if not is_group(p)]
+        for p in plain + [groups[min(k, len(groups) - 1)] for k in range(len(want))]:
+            q = p.copy()
+            tail = self._tail(p.name, tname)
+            gk = None
+            if is_group(p):
+                gk = sum(1 for m in made if is_group(m[0]))
+                tail = f'g{gk + 1}'
+                q.set('code', 0xf01 + gk)
+            q.name = self._name(f'{fid}_{tail}')
+            if gk is None:
+                tmap[p.name] = q.name
+            code = q.get('code') & 0xfff
+            u = hi << 12 | code
+            while u in self.uids:
+                u += 0x1000
+            self.uids.add(u)
+            q.set('uid', u)
+            info = dict(f=f, tpl=p, tform=tname, group=gk)
+            made.append((q, info))
+            self._platoon_text(f, names, p, q, gk, tp, want)
+            pools = ['p_' + fid] + (['p_' + f['parent']] if f.get('parent') else []) + ['p_' + s for s in f.get('support', [])]
+            for k, slot in enumerate(('pool', 'pool2', 'pool3', 'pool4')):
+                q.set(slot, pools[k] if k < len(pools) and (k == 0 or is_group(q)) else '')
+            if f.get('strength') and q.get('params')[0]:
+                q.set('params', f['strength'])
+        self.made[fid] = dict(members=[m[0] for m in made], tmap=tmap, tform=tname, tpack=pname)
+        for q, info in made:
+            if info['group'] is not None:
+                info['group'] = want[info['group']]
+            for old, new in f.get('swap', {}).items():
+                for r in (q.kid('pool').rows if q.kid('pool') else []):
+                    if r[0][1] == old:
+                        r[0] = cell(P.K_STR, new)
+        self._vehicles(f, [q for q, _ in made if not is_group(q)])
+        # platoons that lost all their squads are left out
+        for q, info in made:
+            pool = q.kid('pool')
+            if not is_group(q):
+                if not pool or not pool.rows:
+                    self.made[fid]['members'].remove(q)
+                    continue
+                total = sum(count(r) for r in pool.rows)
+                if q.get('max_squads') < total:
+                    q.set('max_squads', total)
+                for r in pool.rows:
+                    if r[0][1] not in self.known:
+                        raise OpError(f'{fid}: squad {r[0][1]} is in none of the template packs')
+            self.act.append((q, info))
+
+    @staticmethod
+    def _tail(name, tform):
+        pre = tform[2:] + '_'
+        return name[len(pre):] if name.startswith(pre) else re.sub(r'^(ra|we|wer)_', '', name)
+
+    def _platoon_text(self, f, names, p, q, gk, tp, want):
+        old = p.get('name')
+        if gk is not None:
+            g = want[gk]
+            lab = two(g['name']) if g.get('name') else [f'{gk + 1}/{names[0]}', f'{gk + 1}/{names[1]}']
+            up = self.op.by[f['parent']]['name'] if f.get('parent') else None
+            up = two(up) if up else None
+            key = 'op_' + q.name
+            q.set('name', key[:31])
+            self.say(key[:31], [[f'{up[i]}, {lab[i]}' if up else lab[i], lab[i]] for i in (0, 1)])
+            return
+        if old not in tp.T['eng']:
+            return                                      # a name of the game's own text files
+        key = ('op_' + q.name)[:31]
+        q.set('name', key)
+        out = []
+        for l, nm in zip(('eng', 'rus'), names):
+            v = list(tp.T[l].get(old, tp.T['eng'][old]))
+            if len(v) > 1:
+                v = [v[0], nm]
+            elif ', ' in v[0]:
+                v = [f'{nm}, {v[0].split(", ", 1)[1]}']
+            out.append(v)
+        self.say(key, out)
+
+    def _vehicles(self, f, plats):
+        """bring the number of squads / vehicles of a kind to the wanted figure, command vehicles counted"""
+        for name, want in f.get('vehicles', {}).items():
+            rx = re.compile('^' + re.escape(name) + r'(_[bcr]?com)?$')
+            rows = [(p, r, not rx.match(r[0][1]).group(1)) for p in plats if p.kid('pool')
+                    for r in p.kid('pool').rows if rx.match(r[0][1])]
+            if not rows:
+                raise OpError(f'{f["id"]}: no {name} in the template to count')
+            have = sum(count(r) for _, r, _ in rows)
+
+            def put(r, n):
+                r[1] = cell(P.K_ARR, (n,) + tuple(r[1][1][1:]))
+            while have > want:
+                line = [x for x in rows if x[2] and count(x[1]) > 0] or [x for x in rows if count(x[1]) > 0]
+                p, r, _ = max(line, key=lambda x: (count(x[1]), rows.index(x)))
+                put(r, count(r) - 1)
+                have -= 1
+            while have < want:
+                line = [x for x in rows if x[2]]
+                p, r, _ = min(line or rows, key=lambda x: count(x[1]))
+                if count(r) >= 5:
+                    self.notes.append(f'{f["id"]}: {have} {name} instead of {want}; the template has too few platoons')
+                    break
+                put(r, count(r) + 1)
+                have += 1
+            for p in plats:
+                if p.kid('pool'):
+                    p.kid('pool').rows = [r for r in p.kid('pool').rows if count(r) > 0]
+
+    # ---- battle group slots: every slot names a platoon of this operation, once
+    def _slots(self):
+        plat = {q.name: q for q, _ in self.act}
+        taken = set()
+        jobs = []
+        for q, info in self.act:
+            if not is_group(q):
+                continue
+            fid = info['f']['id']
+            m = self.made[fid]
+            pools = [q.get(k)[2:] for k in ('pool', 'pool2', 'pool3', 'pool4') if q.get(k)]
+            for r in q.kid('slots').rows:
+                old, new = r[0][1], ''
+                if old:
+                    for o in pools:
+                        if o in self.made and self.made[o]['tpack'] == m['tpack'] and old in self.made[o]['tmap']:
+                            new = self.made[o]['tmap'][old]
+                            break
+                if new and (new in taken or new not in plat):
+                    new = ''
+                if new:
+                    taken.add(new)
+                r[0] = cell(P.K_STR, new)
+                if not new and (old or unfcc(r[1][1]) == 'SCT'):     # an open scout slot takes an artillery observer
+                    jobs.append((q, r, pools))
+        # what is still open: the command first, then the platoons of the same company
+        rank = {'COM': 0, 'UNI': 1, 'STR': 1, 'SUPM': 1, 'SCT': 2, 'SUP': 3}
+        for q, r, pools in sorted(jobs, key=lambda j: rank[unfcc(j[1][1][1])]):
+            role = unfcc(r[1][1])
+            coy = next((plat[x[0][1]].get('code') & 0xff0 for x in q.kid('slots').rows
+                        if unfcc(x[1][1]) == 'COM' and x[0][1]), None)
+            best = None
+            for o, pool in enumerate(pools if role in ('SCT', 'SUP') else pools[:1]):
+                mem = self.made[pool]['members'] if pool in self.made else []
+                for p in mem:
+                    t = unfcc(p.get('real_type'))
+                    if p.name in taken or p.name not in plat or is_group(p) or t not in SLOT[role]:
+                        continue
+                    if role in ('SCT', 'SUP') and o and t not in ('CTRL', 'SCT'):
+                        continue
+                    key = [SLOT[role].index(t), o, coy is not None and p.get('code') & 0xff0 != coy, p.get('code')]
+                    if role == 'COM':           # a company that still has platoons to lead
+                        line = [x for x in mem if x.get('code') & 0xff0 == p.get('code') & 0xff0 and x.name not in taken
+                                and unfcc(x.get('real_type')) in ('UNI', 'STR', 'SUPM')]
+                        key.insert(0, not line)
+                    if best is None or key < best[0]:
+                        best = (key, p)
+            if best:
+                r[0] = cell(P.K_STR, best[1].name)
+                taken.add(best[1].name)
+            elif role == 'COM':
+                raise OpError(f'{q.name}: no command platoon left for this battle group; use fewer groups or a larger template')
+
+    # ---- one side's pack
+    def side(self, side):
+        op, g, base = self.op, self.g, self.base
+        own, foe = side, 'USSR' if side == 'GER' else 'GER'
+        root = base.root.copy()
+        camp = root.kids[0]
+        oid = f'{op.id}_{SIDES[side][2]}'
+        c0, r0 = op.d['map'].get('first_cell', [1, 1])
+        bcd = lambda n: int(str(n), 16)
+        for k, v in dict(chap_id=op.d['chapter'], polygon=op.d['map']['polygon'],
+                         camp_area=(c0, r0, c0 + op.cols // 2 - 1, r0 + op.rows // 2 - 1), user_side=SIDES[own][1], enemy_side=SIDES[foe][1],
+                         date_beg=bcd(op.start.strftime('%Y%m%d')), time_beg=bcd(op.start.strftime('%H%M')), turns=op.turns,
+                         hours_per_turn=op.hours, op_id=oid, shared=oid, op_num=1 if side == 'GER' else 0, block_user_ctrl=False).items():
+            camp.set(k, v)
+        root.kid('reserves').kids = res = [f.copy() for f in self.res]
+        for f in res:
+            f.set('ai', self.ai[f.name] if f.get('side') == fcc(SIDES[foe][1]) else 'USER')
+        # platoons and where they stand
+        where = {}
+        for j in self.jobs:
+            where[j['f']['id'], j['what'], j['k']] = j
+        occupied, acts, pos = {}, [], []
+        for q0, info in self.act:
+            q = q0.copy()
+            q.set('ai', self.ai[q.get('pool')] if q.get('side') == fcc(SIDES[foe][1]) else 'USER')
+            u, xy, turn = q.get('uid'), (-1, -1, -1), (1,)
+            if 'arrive' in info:
+                turn = (info['arrive'], 1)
+            else:
+                f, j = info['f'], None
+                if is_group(q):
+                    j = where[f['id'], 'group', next(k for k, b in enumerate(f['groups']) if b is info['group'])]
+                elif is_hq(info['tpl']) and f.get('hq'):
+                    j = where[f['id'], 'hq', 0]
+                if j:
+                    n = g.nodes[j['node']]
+                    occupied[j['node']] = u
+                    xy, turn = (n['x'], n['y'], j['node']), (j['turn'],)
+            acts.append(q)
+            pos.append([cell(P.K_ARR, (u,) + xy), cell(P.K_ARR, turn)])
+        root.kid('act_platoons').kids = acts
+        root.kid('plat_pos').rows = pos
+        rows = []
+        for i, n in enumerate(g.nodes):
+            ids = g.at[i] + [-1] * (32 - len(g.at[i]))
+            rows.append([cell(P.K_ARR, (n['x'], n['y'], len(g.at[i]), n['edge'])),
+                         cell(P.K_ARR, (SIDES[n['side']][0], 0, 0, n['flags'] | n['kp'] << 11)),
+                         cell(P.K_ARR, (occupied.get(i, -1), -1, -1, -1)), cell(P.K_VEC, (n['dx'], 0, n['dy'])), cell(P.K_VEC, 0)]
+                        + [cell(P.K_ARR, ids[k:k + 4]) for k in range(0, 32, 4)])
+        root.kid('mg_nodes').rows = rows
+        root.kid('mg_links').rows = [[cell(P.K_ARR, (i, j, 1 if g.nodes[i]['edge'] != g.nodes[j]['edge'] else 2, k)), cell(P.K_VEC, c)]
+                                     for i, j, c, k in g.links]
+        root.kid('tac_limits').rows = []
+        text = {l: dict(v) for l, v in self.text.items()}
+
+        def say(key, pair):
+            for l, v in zip(('eng', 'rus'), pair):
+                text[l][key] = [fold(x) for x in (v if isinstance(v, list) else [v])]
+        marks = []
+        for k, p in enumerate(op.places):
+            nm, h = two(p['name']), p.get('kind') == 'height'
+            key = f'op_tm_{k:02d}'
+            say(key, [('h. ', 'выс. ')[i] + nm[i] if h else nm[i] for i in (0, 1)])
+            x, y = p['at'][0], op.H - p['at'][1]
+            marks.append([cell(P.K_VEC, (x % 2048, 0, y % 2048)), cell(P.K_VEC, (130 if h else 40 + 14 * len(nm[0]), 0, 110)),
+                          cell(P.K_ARR, (c0 + int(x // 2048), r0 + int(y // 2048), 2 if h else 3 if p.get('value', 0) >= 4 or p.get('main') else 1, 1)),
+                          cell(P.K_STR, key)])
+        root.kid('tac_markers').rows = marks
+        # weather and briefing of every turn
+        w = op.d.get('weather', 'clear')
+        w = w if isinstance(w, list) else [w] * (op.turns + 1)
+        if len(w) != op.turns + 1:
+            raise OpError(f'weather needs {op.turns + 1} entries: the start of every turn and the end of the last')
+        if set(w) - WEATHER:
+            raise OpError(f'weather {", ".join(sorted(set(w) - WEATHER))} is not known to the game: use ' + ', '.join(sorted(WEATHER)))
+        root.kid('frames').rows = [[cell(P.K_STR, f'brief_{t:02d}'), cell(P.K_STR, w[t - 1]), cell(P.K_STR, w[t])] +
+                                   [cell(P.K_UINT, v) for v in ((op.clock(t).date() - op.start.date()).days, t - 1, 0, 0)]
+                                   for t in range(1, op.turns + 1)]
+        # the computer's side holds until ordered, and defends where it stands after its last order
+        rows = []
+        for f in op.forms:
+            if f['side'] != foe or f.get('empty'):
+                continue
+            a, sd = self.ai['p_' + f['id']], fcc(SIDES[foe][1])
+            rows.append(('HOLD', a, 1, sd))
+            on = sorted(t for t, os_ in op.orders.items() if any(o[1] == f['id'] for o in os_))
+            rows += [('DEF', a, t + 1, sd) for t in on if t + 1 not in on and t + 1 <= op.turns]
+        root.kid('ai_orders').rows = [[cell(P.K_ARR, fcc(k)), cell(P.K_ARR, (a, t, sd))] for k, a, t, sd in rows]
+        Texts(op).fill(side, say)
+        keep = {}
+        for l in text:                      # names of the base pack that its unused pool list still points to
+            src = dict(base.text[l])
+            keep[l] = [(k, src[k]) for k in ('spec_syms_freq',) if k in src] + list(text[l].items())
+            pool = P.load(base.blob['div_pool', 'loc_def'])[1]
+            for n in P.walk(pool):
+                if n.type == 1 and n.rows and any(r[0] == 'name' for r in n.rows):
+                    k = n.get('name')
+                    if k in src and k not in text[l]:
+                        text[l][k] = src[k]
+                        keep[l].append((k, src[k]))
+        script = Script(op, self.ai, text['eng']).data(say)
+        for l in text:
+            have = {k for k, _ in keep[l]}
+            keep[l] += [(k, v) for k, v in text[l].items() if k not in have]
+        new = {('desc', 'loc_def'): P.dump(base.name, root), ('scripts', 'loc_def'): script,
+               ('text', 'loc_eng'): P.dump_text('loc_eng', keep['eng']), ('text', 'loc_rus'): P.dump_text('loc_rus', keep['rus'])}
+        return oid, P.pack_bytes([(n, k, l, new.get((n, l), d)) for n, k, l, d in base.items])
+
+
+# ================================================================ briefings
+class Texts:
+    VERB = {'attack': ('attack towards', 'атака, направление:'), 'move': ('move to', 'выдвижение в район:')}
+    WIND = [('east', 'к востоку'), ('north-east', 'к северо-востоку'), ('north', 'к северу'), ('north-west', 'к северо-западу'),
+            ('west', 'к западу'), ('south-west', 'к юго-западу'), ('south', 'к югу'), ('south-east', 'к юго-востоку')]
+
+    def __init__(self, op):
+        self.op = op
+
+    def where(self, x, y, l):
+        if not self.op.places:
+            return f'{x / 1000:.0f}/{y / 1000:.0f}'
+        p = min(self.op.places, key=lambda p: math.hypot(p['at'][0] - x, p['at'][1] - y))
+        d = math.hypot(p['at'][0] - x, p['at'][1] - y)
+        nm = two(p['name'])[l]
+        if p.get('kind') == 'height':
+            nm = ('h. ', 'выс. ')[l] + nm
+        if d < 1200:
+            return nm
+        w = self.WIND[round(math.degrees(math.atan2(y - p['at'][1], x - p['at'][0])) / 45) % 8][l]
+        return (f'{nm} ({d / 1000:.0f} km {w})', f'{nm} ({d / 1000:.0f} км {w})')[l]
+
+    def tasks(self, t, side, l):
+        got = collections.OrderedDict()
+        for kind, fid, x, y in self.op.orders.get(t, []):
+            f = self.op.by[fid]
+            if f['side'] == side:
+                got.setdefault((kind if kind == 'move' else 'attack', self.where(x, y, l)), []).append(two(f['name'])[l])
+        return [f'{", ".join(v)} - {self.VERB[k][l]} {w}' for (k, w), v in got.items()]
+
+    def when(self, t, l):
+        c = self.op.clock(t)
+        return f'{c:%H:%M}, {c.day} {MONTH[c.month][l]}'
+
+    def fill(self, side, say):
+        op, d = self.op, self.op.d.get('text', {})
+        foe = 'USSR' if side == 'GER' else 'GER'
+        c = op.start
+        date = [f'{MONTH[c.month][0]} {c.day}, {c.year}', f'{c.day} {MONTH[c.month][1]} {c.year}']
+        title = two(d.get('title', op.id))
+        for key, s in (('op_name', 'USSR'), ('op_name1', 'GER')):
+            sub = two(d.get('forces', {}).get(s, ''))
+            say(key, [f'{title[l]}\n\x06{date[l]}\n{chr(4 if s == "USSR" else 7)}{sub[l]}' for l in (0, 1)])
+        say('op_chap', [f'{two(d.get("chapter", op.d["chapter"]))[l]}\n\x06{MONTH[c.month][0] if not l else MONTH[c.month][1]} {c.year}\n\x06' +
+                        ('USSR - Germany', 'СССР - Германия')[l] for l in (0, 1)])
+        say('op_hist_bkgnd', ['', ''])
+        hand = d.get('briefings', {})
+        full = {'GER': [[], []], 'USSR': [[], []]}
+        for s in ('GER', 'USSR'):
+            other = 'USSR' if s == 'GER' else 'GER'
+            back = two(d.get('background', {}).get(s, title))
+            for l in (0, 1):
+                full[s][l].append(back[l])
+                for t in range(1, op.turns + 1):
+                    mine, theirs = self.tasks(t, s, l), self.tasks(t, other, l)
+                    h = hand.get(str(t), {}).get(s)
+                    v = [two(h)[l] if h else (f'{self.when(t, 0)}. Turn {t} of {op.turns}.', f'{self.when(t, 1)}. Ход {t} из {op.turns}.')[l]]
+                    v.append((('Our tasks by the plan: ', 'Задачи наших частей по плану: ')[l] + '; '.join(mine) + '.') if mine else
+                             ('No attacks are planned: hold the line, patrol, resupply.', 'Активных действий не планируется: удерживать рубежи, вести разведку, пополниться.')[l])
+                    if theirs:
+                        v.append(('Intelligence expects: ', 'Разведка доносит: ')[l] + '; '.join(theirs) + '.')
+                    full[s][l].append('\n\n'.join(v))
+        say('op_canvas', full['USSR'])
+        say('op_canvas1', full['GER'])
+        for t in range(1, op.turns + 1):
+            say(f'brief_{t:02d}', [full[side][l][t] for l in (0, 1)])
+            a, b, r = [], [], []
+            for l in (0, 1):
+                mine, theirs = self.tasks(t, side, l), self.tasks(t, foe, l)
+                a.append(mine[0] if mine else ('Hold the line, patrol, resupply', 'Удерживать рубежи, разведка, пополнение')[l])
+                b.append(full[side][l][t].split('\n\n', 1)[1].replace('\n\n', '\n'))
+                r.append((f'Historically ({self.when(t, 0)}): ', f'Исторически ({self.when(t, 1)}): ')[l] +
+                         ('; '.join(mine + theirs) or ('no major fighting', 'без крупных боёв')[l]) + '.')
+            say(f'turn{t:02d}', a)
+            say(f'turn{t:02d}_plan', b)
+            say(f'turn{t:02d}_result', r)
+
+
+# ================================================================ briefing sketches and the computer's orders (AZSC)
+class Script:
+    NAMES = 'break brush call commit_lines commit_text dump font line line_scale line_style log order pen polygon ret text text_color text_scale'.split()
+    OP = {n: i for i, n in enumerate(NAMES)}
+    COL = {'GER': 0xff3333ff, 'USSR': 0xffff0000}
+
+    def __init__(self, op, ai, eng):
+        self.op, self.ai = op, ai
+
+    def i(self, name, *args):
+        return (self.OP[name], list(args))
+
+    def pt(self, x, y):
+        return [(0, x / self.op.W), (0, y / self.op.H)]           # lines count y from the south edge
+
+    def stroke(self, pts, col, width=0.003774, head=0.0):
+        return [self.i('pen', (3, 0), (4, col), (0, width)), self.i('line_style', (3, 1), (0, 0.0), (3, 1), (0, head)),
+                self.i('line', *[v for p in pts for v in self.pt(*p)])]
+
+    def dashed(self, pts, col):
+        out = []
+        for a, b in zip(pts, pts[1:]):
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            n = max(1, int(L / 350))
+            for k in range(n):
+                p = [(a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n) for s in (k, k + 0.6)]
+                out += self.stroke(p, col)
+        return out
+
+    def draw(self, t, say):
+        op, out = self.op, []
+        line = op.d.get('front_by_turn', {}).get(str(t), op.front)
+        for s, off in (('GER', -90), ('USSR', 90)):
+            side = []
+            for a, b in zip(line, line[1:]):
+                L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
+                nx, ny = -(b[1] - a[1]) / L, (b[0] - a[0]) / L
+                mid = ((a[0] + b[0]) / 2 + nx * 150, (a[1] + b[1]) / 2 + ny * 150)
+                k = off if op.side_at(*mid) == 'USSR' else -off
+                side += [(a[0] + nx * k, a[1] + ny * k), (b[0] + nx * k, b[1] + ny * k)]
+            clamp = lambda p: (min(max(p[0], 0), op.W), min(max(p[1], 0), op.H))
+            out += self.stroke([clamp(p) for p in side], self.COL[s])
+        used = []
+        for f in op.forms:
+            here = [b['at'] for b in f['groups'] if int(b.get('turn', f.get('turn', 1))) <= t]
+            if not here:
+                continue
+            p = [sum(v[k] for v in here) / len(here) for k in (0, 1)]
+            for u in range(1, t):                                  # where its earlier orders have taken it
+                for o in op.orders.get(u, []):
+                    if o[1] == f['id']:
+                        p = [o[2], o[3]]
+            for _ in range(12):
+                near = [q for q in used if math.hypot(q[0] - p[0], q[1] - p[1]) < 520]
+                if not near:
+                    break
+                p = [p[0], p[1] + (-260 if f['side'] == 'GER' else 260)]
+            p = [min(max(p[0], 300), op.W - 300), min(max(p[1], 300), op.H - 300)]
+            used.append(p)
+            c = self.COL[f['side']]
+            r = 190
+            if f.get('arm') == 'tank':
+                out += [self.i('brush', (4, c)), self.i('polygon', *[v for q in ((r, 0), (0, r * .6), (-r, 0), (0, -r * .6)) for v in self.pt(p[0] + q[0], p[1] + q[1])])]
+            else:
+                out += self.stroke([(p[0] + r * math.cos(a * math.pi / 12), p[1] + r * math.sin(a * math.pi / 12)) for a in range(25)], c)
+            key = 'op_sk_' + f['id'][:25]
+            nm = two(f.get('short') or f['name'])
+            say(key, nm)
+            w = (0.075 * len(nm[0]) + 0.03) / op.cols
+            cx, cy = min(max((p[0] + 260) / op.W + w / 2, w / 2), 1 - w / 2), 1 - p[1] / op.H
+            out += [self.i('text_color', (4, 0xff333333)), self.i('text', (2, key), (0, cx - w / 2), (0, cy - .018), (0, cx + w / 2), (0, cy + .018), (0, 0.7143), (4, 0), (3, 3))]
+            for kind, fid, x, y in op.orders.get(t, []):
+                if fid == f['id'] and math.hypot(x - p[0], y - p[1]) > 600:
+                    mid = ((p[0] + x) / 2 + (y - p[1]) * .08, (p[1] + y) / 2 - (x - p[0]) * .08)
+                    curve = [((1 - s) ** 2 * p[0] + 2 * s * (1 - s) * mid[0] + s * s * x, (1 - s) ** 2 * p[1] + 2 * s * (1 - s) * mid[1] + s * s * y)
+                             for s in (k / 24 for k in range(25))]
+                    if kind == 'move':
+                        out += self.dashed(curve, c)
+                        out += self.stroke(curve[-3:], c, head=0.0389)
+                    else:
+                        out += self.stroke(curve, c, head=0.0389)
+        return out + [self.i('commit_lines'), self.i('commit_text'), self.i('ret')]
+
+    def data(self, say):
+        op, i = self.op, self.i
+        keys = [f'brief_{t:02d}' for t in range(1, op.turns + 1)]
+        fn = {f'draw_{k}': self.draw(t, say) for t, k in enumerate(keys, 1)}
+        ox, oy = -(op.W / 2 + 1024), -(op.H / 2 + 1024)
+        fn['settings'] = [i('font', (2, 'handw')), i('line_scale', (0, op.W), (0, op.H), (0, 1.0), (0, ox), (0, oy)),
+                          i('text_scale', (0, op.W), (0, op.H), (0, 0.4), (0, ox), (0, oy)), i('ret')]
+        for k in keys:
+            fn[k] = [None] * 3
+        fn['at_start'] = [i('log', (2, 'at_start()')), i('dump'), i('break')]
+        fn['at_end'] = [i('log', (2, 'at_end()')), i('dump'), i('break')]
+        fn['turn_any'] = [i('log', (2, 'turn_any()')), i('break')]
+        for t in range(1, op.turns + 1):
+            rows = [i('order', (2, 'move' if k == 'move' else 'attack'), (2, unfcc(self.ai['p_' + f])), (3, int(x // SQ)), (3, int((op.H - y) // SQ)))
+                    for k, f, x, y in op.orders.get(t, [])]       # 'recon' keeps the computer out of battles, so it is given as an attack
+            fn[f'turn_{t:02d}'] = [i('log', (2, f'turn_{t:02d}()')), *rows, i('break')]
+        start, pos = {}, 0
+        for k, v in fn.items():
+            start[k] = pos
+            pos += len(v)
+        for k in keys:
+            fn[k] = [i('call', (4, start['settings'])), i('call', (4, start['draw_' + k])), i('break')]
+        ins = [x for v in fn.values() for x in v]
+        args = list(dict.fromkeys(v for _, a in ins for t, v in a if t == 2))
+        names = sorted(fn)
+        strs = args + names + self.NAMES
+        ix = {s: k for k, s in reversed(list(enumerate(strs)))}
+        tags, vals, irec = bytearray(), bytearray(), bytearray()
+        for o, a in ins:
+            irec += struct.pack('<HHI', o, len(a), len(tags))
+            for t, v in a:
+                tags.append(t)
+                vals += struct.pack('<f', v) if t == 0 else struct.pack('<I', ix[v]) if t == 2 else struct.pack('<i', v) if t == 3 else struct.pack('<I', v)
+        ftab = struct.pack(f'<{len(names)}I', *[start[n] for n in names])
+        ioff = 0x30 + len(ftab)
+        toff = ioff + len(irec)
+        soff = toff + len(tags) + len(vals)
+        sidx, sdat = bytearray(), bytearray()
+        for s in strs:
+            e = s.encode('cp1251')
+            sidx += struct.pack('<HH', 4 * len(strs) + len(sdat), len(e))
+            sdat += e + b'\0'
+        if 4 * len(strs) + len(sdat) > 65535:
+            raise OpError('too much text in the sketches')
+        return struct.pack('<4s11I', b'AZSC', len(args), len(args) + len(names), len(self.NAMES), 0x30, len(names), ioff, len(ins),
+                           toff, len(tags), soff, len(strs)) + ftab + irec + tags + vals + sidx + sdat
+
+
+def read_script(b):
+    h = struct.unpack_from('<12I', b, 0)
+    strs = [b[h[10] + o:h[10] + o + l].decode('cp1251') for o, l in (struct.unpack_from('<HH', b, h[10] + 4 * i) for i in range(h[11]))]
+    names = strs[h[1]:h[2]]
+    start = dict(zip(names, struct.unpack_from(f'<{h[5]}I', b, h[4])))
+    orders = []
+    ends = sorted(start.values()) + [h[7]]
+    for n, s in start.items():
+        if re.match(r'turn_\d+$', n):
+            for i in range(s, next(e for e in ends if e > s)):
+                o, k, a = struct.unpack_from('<HHI', b, h[6] + 8 * i)
+                if strs[h[2] + o] == 'order':
+                    v = struct.unpack_from('<4I', b, h[8] + h[9] + 4 * a)
+                    orders.append((int(n[5:]), strs[v[0]], strs[v[1]], v[2], v[3]))
+    return names, orders
+
+
+# ================================================================ checks
+def check_pack(path):
+    """[(level, text)] for a finished pack: 'error' = the game crashes or a formation is unusable, 'note' = worth a look"""
+    pk = Pack(path)
+    out = []
+    err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
+    root = pk.root
+    forms = {f.name: f for f in pk.res.kids}
+    acts = pk.act.kids
+    names = {a.name: a for a in acts}
+    nodes = root.kid('mg_nodes').table()
+    links = root.kid('mg_links').table()
+    turns = pk.camp.get('turns')
+    user = pk.camp.get('user_side')
+    c0, r0, c1, r1 = pk.camp.get('camp_area')
+    cols, rows = (c1 - c0 + 1) * 2, (r1 - r0 + 1) * 2
+    if len(names) != len(acts):
+        err('two platoons have the same name')
+    uids = collections.Counter(a.get('uid') for a in acts)
+    for u, n in uids.items():
+        if n > 1:
+            err(f'unit number {u} is used {n} times')
+    for t in TOP:
+        if t not in forms:
+            err(f'the headquarters reserve {t} is missing')
+    for f in forms.values():
+        if f.get('parent') and f.get('parent') not in forms:
+            err(f'{f.name}: its parent {f.get("parent")} is not in the operation')
+    # map
+    if {(n[0][0], n[0][1]) for n in nodes} != {(x, y) for x in range(cols) for y in range(rows)}:
+        err(f'the map graph does not cover the {cols} x {rows} squares of the area')
+    seen = set()
+    for k, (l, c) in enumerate(links):
+        if not (0 <= l[0] < len(nodes) and 0 <= l[1] < len(nodes)):
+            err(f'link {k} leads to a node that does not exist')
+        if frozenset(l[:2]) in seen:
+            err(f'link {k} is there twice')
+        seen.add(frozenset(l[:2]))
+    for i, n in enumerate(nodes):
+        ids = [v for c in n[5:] for v in c if v >= 0]
+        if len(ids) != n[0][2] or any(i not in links[k][0][:2] for k in ids):
+            err(f'node {i}: its list of links is wrong')
+    if links and not any(l[0][3] == ROAD for l in links):
+        note('no road links: neighbours cannot join a battle along a road')
+    # positions
+    pos = {r[0][0]: r for r in root.kid('plat_pos').table()}
+    if set(pos) != set(uids):
+        err('the list of positions and the list of platoons do not name the same units')
+    on, by_uid = {}, {a.get('uid'): a for a in acts}
+    for u, (p, t) in pos.items():
+        if p[3] < 0 or u not in by_uid:
+            continue
+        a = by_uid[u]
+        if p[3] >= len(nodes) or nodes[p[3]][0][:2] != (p[1], p[2]):
+            err(f'{a.name}: its square and its node do not agree')
+            continue
+        on.setdefault(p[3], []).append(a)
+        n = nodes[p[3]]
+        if u not in n[2]:
+            err(f'{a.name}: stands on node {p[3]}, but the node does not list it')
+        if n[1][0] != (GER if a.get('side') == fcc('GER') else USSR):
+            err(f'{a.name}: stands on enemy ground')
+        if t[0] > 1 and not n[0][3]:
+            err(f'{a.name}: arrives on turn {t[0]}, but not on a map edge square')
+        if t[0] > turns:
+            note(f'{a.name}: arrives after the last turn')
+    for i, n in enumerate(nodes):
+        who = [u for u in n[2] if u > 0]
+        if len(who) > 1:
+            note(f'node {i}: {len(who)} units on one node; the game\'s own operations never do this')
+        for u in who:
+            if u not in pos or pos[u][0][3] != i:
+                err(f'node {i} lists unit {u}, which does not stand there')
+    # battle groups
+    slot_of = {}
+    placed = {a.name for v in on.values() for a in v}
+    hq_ok = {a.get('pool') for v in on.values() for a in v if is_hq(a)}
+    first = {}
+    for a in acts:
+        if a.get('uid') in pos and pos[a.get('uid')][0][3] >= 0 and is_hq(a):
+            first[a.get('pool')] = min(first.get(a.get('pool'), 99), pos[a.get('uid')][1][0])
+    for a in acts:
+        for k in ('pool', 'pool2', 'pool3', 'pool4'):
+            if a.get(k) and a.get(k) not in forms:
+                err(f'{a.name}: draws from {a.get(k)}, which is not in the operation')
+        f = forms.get(a.get('pool'))
+        if f and a.get('ai') != f.get('ai') and f.name not in TOP:
+            err(f'{a.name}: has not the AI name of its formation, so orders do not reach it')
+        if a.get('side') == user and unfcc(a.get('ai')) != 'USER':
+            err(f'{a.name}: is on the player\'s side but not under the player')
+        if is_group(a):
+            rs = a.kid('slots').rows
+            if not any(unfcc(r[1][1]) == 'COM' and r[0][1] for r in rs):
+                note(f'{a.name}: battle group without a command platoon')
+            for r in rs:
+                s = r[0][1]
+                if not s:
+                    continue
+                if s not in names:
+                    err(f'{a.name}: a slot names {s}, which is not in the operation (crash on loading)')
+                    continue
+                if s in slot_of:
+                    err(f'{s}: in two battle groups, {slot_of[s]} and {a.name}')
+                slot_of[s] = a.name
+                if s in placed:
+                    err(f'{s}: in the battle group {a.name} and on the map as well')
+            if a.name in placed:
+                if a.get('pool') not in hq_ok:
+                    err(f'{a.name}: its formation has no headquarters on the map (unusable, can crash)')
+                elif first[a.get('pool')] > pos[a.get('uid')][1][0]:
+                    err(f'{a.name}: arrives before the headquarters of its formation')
+        else:
+            pool = a.kid('pool')
+            n = sum(count(r) for r in pool.rows) if pool else 0
+            if n > a.get('max_squads'):
+                err(f'{a.name}: {n} squads, only {a.get("max_squads")} allowed')
+    # front
+    front = {'GER': set(), 'USSR': set()}
+    for l, _ in links:
+        a, b = nodes[l[0]], nodes[l[1]]
+        if a[1][0] != b[1][0] and not a[0][3] and not b[0][3]:
+            for k in l[:2]:
+                front['GER' if nodes[k][1][0] == GER else 'USSR'].add(k)
+    for s, ks in front.items():
+        held = sum(1 for k in ks if any(is_group(a) for a in on.get(k, ())))
+        if ks and held < 0.25 * len(ks):
+            note(f'{s}: battle groups on {held} of {len(ks)} front places; few battles will start')
+        for k in ks:
+            for a in on.get(k, ()):
+                if is_hq(a):
+                    note(f'{a.name}: headquarters at the front line')
+    kp = [i for i, n in enumerate(nodes) if n[1][3] >> 11]
+    km2 = cols * rows * 1.048576
+    if not kp:
+        err('no key point: the operation cannot be won')
+    elif len(kp) > max(6, 0.16 * km2):
+        note(f'{len(kp)} key points on {km2:.0f} km2; the game has about {0.085 * km2:.0f}')
+    # turns, texts, scripts
+    frames = root.kid('frames').table()
+    if len(frames) != turns:
+        err(f'{len(frames)} turn rows for {turns} turns')
+    fns, orders = read_script(pk.blob['scripts', 'loc_def'])
+    ids = {unfcc(a.get('ai')) for a in acts}
+    for r in frames:
+        if r[0] and r[0] not in fns:
+            err(f'no sketch {r[0]}')
+        if r[0] and r[0] not in pk.T['eng']:
+            err(f'no text for {r[0]}')
+    for t in range(1, turns + 1):
+        if f'turn_{t:02d}' not in fns:
+            err(f'no script for turn {t}')
+    for t, k, a, x, y in orders:
+        if not (0 <= x < cols and 0 <= y < rows):
+            err(f'turn {t}: the order to {a} points off the map')
+        if k == 'recon':
+            note(f'turn {t}: {a} has a recon order; the computer then keeps out of battles')
+    idle = {unfcc(a[0]) for k, a in root.kid('ai_orders').table() if a[2] != user and unfcc(a[0]) not in ids}
+    if idle:
+        note(f'posture rows for {len(idle)} AI names without a platoon here (left over from the template)')
+    miss = [f.get('name') for f in forms.values() if f.get('name') not in pk.T['eng']]
+    if miss:
+        note('no name text for ' + ', '.join(miss))
+    return out
+
+
+HQ_BACK = {'regiment': 1500, 'artillery': 3500, 'division': 2500}
+
+
+def check_op(op, g, jobs):
+    """the placement rules, on the operation file"""
+    out = []
+    err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
+    cap = int(op.d.get('max_shift', 700))
+    for j in jobs:
+        f = j['f']
+        what = 'headquarters' if j['what'] == 'hq' else f'battle group {j["k"] + 1}'
+        x, y = j['at']
+        if not (0 <= x <= op.W and 0 <= y <= op.H):
+            err(f'{f["id"]}: {what} lies off the map')
+        elif op.side_at(x, y) != f['side'] and j['turn'] == 1:
+            note(f'{f["id"]}: {what} lies on enemy ground')
+        if 'node' not in j:
+            err(f'{f["id"]}: no free place for {what}')
+            continue
+        if j['shift'] > cap:
+            note(f'{f["id"]}: {what} stands {j["shift"]:.0f} m from its position')
+        if j['what'] == 'hq' and j['turn'] == 1:
+            n = g.nodes[j['node']]
+            d = line_dist((n['mx'], n['my']), op.front)
+            if d < HQ_BACK[f.get('level', 'regiment')]:
+                note(f'{f["id"]}: headquarters only {d:.0f} m behind the front')
+    for f in op.forms:
+        if f['groups'] and not f.get('hq'):
+            err(f'{f["id"]}: battle groups but no headquarters position')
+        for s in f.get('support', []):
+            if s not in op.by:
+                err(f'{f["id"]}: support {s} is not in the operation')
+        if len(f.get('support', [])) > (2 if f.get('parent') else 3):
+            err(f'{f["id"]}: a battle group draws from at most four formations, itself and its parent counted')
+        if not f.get('empty') and not f.get('hq'):
+            note(f'{f["id"]}: no headquarters position, so it will not be on the map')
+    for t, os_ in op.orders.items():
+        for o in os_:
+            if len(o) != 4 or o[1] not in op.by:
+                err(f'turn {t}: order {o} names no formation')
+                continue
+            f = op.by[o[1]]
+            come = min([int(b.get('turn', f.get('turn', 1))) for b in f['groups']] or [int(f.get('turn', 1))])
+            if t < come:
+                note(f'turn {t}: {o[1]} has an order but arrives on turn {come}')
+            if not (0 <= o[2] < op.W and 0 <= o[3] < op.H):
+                err(f'turn {t}: the order to {o[1]} points off the map')
+        if t > op.turns:
+            err(f'orders for turn {t}, but the operation has {op.turns} turns')
+    kps = [p for p in op.places if p.get('value')]
+    for a in range(len(kps)):
+        for b in range(a):
+            d = math.hypot(kps[a]['at'][0] - kps[b]['at'][0], kps[a]['at'][1] - kps[b]['at'][1])
+            if d < 1500:
+                note(f'key points {two(kps[a]["name"])[0]} and {two(kps[b]["name"])[0]} are only {d:.0f} m apart')
+    if not kps:
+        err('no place has a "value", so the operation has no key point')
+    if not op.lines.get('road'):
+        note('no roads given: neighbours cannot join a battle along a road')
+    return out
+
+
+# ================================================================ preview
+def preview(op, g, jobs, out, turn=1):
+    from PIL import Image, ImageDraw, ImageFont
+    S = max(48, min(120, 1700 // max(op.cols, op.rows)))
+    M, B = 34, 96
+    W, H = op.cols * S + 2 * M, op.rows * S + 2 * M + B
+    im = Image.new('RGB', (W, H), '#f4f1e8')
+    d = ImageDraw.Draw(im)
+
+    def font(n, bold=False):
+        for p in (('arialbd.ttf' if bold else 'arial.ttf'), '/usr/share/fonts/truetype/dejavu/DejaVuSans%s.ttf' % ('-Bold' if bold else '')):
+            try:
+                return ImageFont.truetype(p, n)
+            except OSError:
+                pass
+        return ImageFont.load_default()
+    XY = lambda x, y: (M + x / SQ * S, M + (op.H - y) / SQ * S)
+    ov = Image.new('RGB', (W, H), '#f4f1e8')
+    od = ImageDraw.Draw(ov)
+    od.rectangle([M, M, W - M, M + op.rows * S], fill='#f7e3de')
+    od.polygon([XY(*p) for p in op.ground], fill='#dfe5ee')
+    for p in op.lines.get('woods', []):
+        od.polygon([XY(*q) for q in p], fill='#cfdcc0')
+    im.paste(ov)
+    for k in range(op.cols + 1):
+        d.line([M + k * S, M, M + k * S, M + op.rows * S], fill='#c9c4b5')
+    for k in range(op.rows + 1):
+        d.line([M, M + k * S, W - M, M + k * S], fill='#c9c4b5')
+    small = font(max(11, S // 7))
+    for k in range(op.cols):
+        d.text((M + (k + .5) * S, M / 2), str(k), font=small, fill='#666', anchor='mm')
+    for k in range(op.rows):
+        d.text((M / 2, M + (k + .5) * S), str(k), font=small, fill='#666', anchor='mm')
+    for key, c, w in (('river', '#7aa7d9', 4), ('rail', '#555', 2), ('road', '#b08a4a', 2)):
+        for l in op.lines.get(key, []):
+            d.line([XY(*q) for q in l], fill=c, width=w)
+    for n in g.nodes:
+        x, y = XY(n['mx'], n['my'])
+        d.ellipse([x - 2, y - 2, x + 2, y + 2], fill='#aaa38f')
+    d.line([XY(*p) for p in op.front], fill='#222', width=4, joint='curve')
+    col = {'GER': '#2f4f8f', 'USSR': '#b3261e'}
+    lab, taken = [], []
+    f1 = font(max(11, S // 8))
+    for j in jobs:
+        if 'node' not in j:
+            continue
+        n = g.nodes[j['node']]
+        x, y = XY(n['mx'], n['my'])
+        r, c = S * .11, col[j['f']['side']]
+        late = j['turn'] > turn
+        if j['what'] == 'hq':
+            d.rectangle([x - r, y - r, x + r, y + r], fill='#fff', outline=c, width=2)
+            d.line([x - r, y - r, x + r, y + r], fill=c, width=2)
+        else:
+            d.ellipse([x - r, y - r, x + r, y + r], fill='#fff' if late else c, outline=c, width=2)
+        t = j['f'].get('short') or two(j['f']['name'])[0]
+        lab.append((x, y, r, (t if isinstance(t, str) else t[0]) + (f' t{j["turn"]}' if j['turn'] > 1 else ''), c))
+        taken.append((x - r, y - r, x + r, y + r))
+    for x, y, r, t, c in lab:
+        w, h = d.textlength(t, font=f1), f1.size + 2
+        spots = [(x - w / 2, y + r + 1), (x - w / 2, y - r - h - 1), (x + r + 2, y - h / 2), (x - r - 2 - w, y - h / 2)]
+        hit = lambda b: sum(max(0, min(b[2], q[2]) - max(b[0], q[0])) * max(0, min(b[3], q[3]) - max(b[1], q[1])) for q in taken)
+        a, b = min(spots, key=lambda s: (hit((s[0], s[1], s[0] + w, s[1] + h)) + (1e4 if s[0] < 0 or s[0] + w > W else 0)))
+        taken.append((a, b, a + w, b + h))
+        d.text((a, b), t, font=f1, fill=c, stroke_width=2, stroke_fill='#fbf9f3')
+    for p in op.places:
+        x, y = XY(*p['at'])
+        d.text((x, y - S * .1), two(p['name'])[0], font=font(max(13, S // 6), bool(p.get('value'))), fill='#3b3320', anchor='mm', stroke_width=2, stroke_fill='#f4f1e8')
+        if p.get('value'):
+            d.regular_polygon((x, y - S * .3, 7), 5, fill='#c8901a')
+    for kind, fid, x, y in op.orders.get(turn, []):
+        g0 = next((g.nodes[j['node']] for j in jobs if j['f']['id'] == fid and j['what'] == 'group' and 'node' in j), None)
+        if g0:
+            a, b = XY(g0['mx'], g0['my']), XY(x, y)
+            d.line([a, b], fill=col[op.by[fid]['side']], width=3)
+            an = math.atan2(b[1] - a[1], b[0] - a[0])
+            d.polygon([b] + [(b[0] - 13 * math.cos(an + s), b[1] - 13 * math.sin(an + s)) for s in (.45, -.45)], fill=col[op.by[fid]['side']])
+    y = M + op.rows * S + 34
+    ti = two(op.d.get('text', {}).get('title', op.id))[0]
+    c = op.clock(turn)
+    d.text((M, y), f'{ti}, {c.day} {MONTH[c.month][0]} {c.year}, {c:%H:%M} (turn {turn} of {op.turns})', font=font(20, True), fill='#222')
+    d.text((M, y + 28), 'Filled circle: battle group. Ring with tN: arrives on turn N. Crossed box: headquarters. Dots: places a unit can stand on. '
+           'Star: key point. Arrow: order of this turn.', font=font(13), fill='#444')
+    im.save(out)
+    return out
+
+
+# ================================================================ command line
+def report(rows, head):
+    e = [t for k, t in rows if k == 'error']
+    n = [t for k, t in rows if k == 'note']
+    print(f'{head}: {len(e)} errors, {len(n)} notes')
+    for t in e:
+        print('  ERROR', t)
+    for t in n[:40]:
+        print('  note ', t)
+    if len(n) > 40:
+        print(f'  ... and {len(n) - 40} more notes')
+    return not e
+
+
+def cmd_templates(a):
+    lib = Library(a.packs)
+    for name in lib.files:
+        pk = lib.pack(name)
+        for f in pk.res.kids:
+            m = pk.members[f.name]
+            t = pk.T['eng'].get(f.get('name'), [''])[0]
+            line = f'{name}:{f.name}'
+            if not m or a.text and a.text.lower() not in (line + t).lower():
+                continue
+            sq = collections.Counter()
+            for p in m:
+                for r in (p.kid('pool').rows if p.kid('pool') else []):
+                    sq[re.sub(r'_[bcr]?com$', '', r[0][1])] += count(r)
+            veh = ', '.join(f'{v} {k}' for k, v in sorted(sq.items()) if not re.search(r'_(com_|squad|team|corr)', k))
+            print(f'{line:44} {t:26} {sum(map(is_group, m))} groups, {"HQ" if any(map(is_hq, m)) else "NO HQ"}, {len(m)} platoons; {veh}')
+
+
+def cmd_check(a):
+    if a.file.endswith('.campack2'):
+        return report(check_pack(a.file), os.path.basename(a.file))
+    op = Op(a.file)
+    g = Graph(op)
+    return report(check_op(op, g, place(op, g)), op.id)
+
+
+def cmd_preview(a):
+    op = Op(a.file)
+    g = Graph(op)
+    out = a.out or os.path.join(op.dir, f'{op.id}.png')
+    print(preview(op, g, place(op, g), out, a.turn))
+    return True
+
+
+def cmd_build(a):
+    op = Op(a.file)
+    b = Build(op)
+    if not report(check_op(op, b.g, b.jobs) + [('note', n) for n in b.notes], op.id):
+        return False
+    out = a.out or os.path.join(op.dir, 'build')
+    os.makedirs(out, exist_ok=True)
+    ok, made = True, []
+    for side in ('GER', 'USSR'):
+        oid, data = b.side(side)
+        tmp = os.path.join(out, oid + '.campack2.part')
+        with open(tmp, 'wb') as fh:
+            fh.write(data)
+        ok = report(check_pack(tmp), oid) and ok
+        made.append((tmp, tmp[:-5]))
+    for tmp, final in made:
+        if ok:
+            os.replace(tmp, final)
+            print('wrote', final)
+        else:
+            os.remove(tmp)
+    return ok
+
+
+def cmd_selftest(a):
+    ok = True
+    for p in sorted(glob.glob(os.path.join(a.packs, '**', '*.campack2'), recursive=True)):
+        items = P.read_pack(p)
+        same = P.pack_bytes(items) == open(p, 'rb').read()
+        for n, k, l, d in items:
+            if k == 'config':
+                same &= P.dump(*P.load(d)) == d
+            elif k == 'text':
+                same &= P.dump_text(*P.load_text(d)) == d
+        print('same bytes' if same else 'DIFFERENT ', os.path.basename(p))
+        ok &= same
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('templates'); s.add_argument('packs'); s.add_argument('text', nargs='?')
+    s = sub.add_parser('check'); s.add_argument('file')
+    s = sub.add_parser('preview'); s.add_argument('file'); s.add_argument('-o', '--out'); s.add_argument('--turn', type=int, default=1)
+    s = sub.add_parser('build'); s.add_argument('file'); s.add_argument('-o', '--out')
+    s = sub.add_parser('selftest'); s.add_argument('packs')
+    a = ap.parse_args()
+    try:
+        ok = globals()['cmd_' + a.cmd](a)
+    except (OpError, OSError, ValueError, KeyError) as e:
+        print('ERROR', e)
+        ok = False
+    sys.exit(0 if ok in (None, True) else 1)
+
+
+if __name__ == '__main__':
+    main()
