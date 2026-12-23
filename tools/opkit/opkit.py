@@ -1444,6 +1444,16 @@ def check_pack(path, squads=None):
     alone = [n for n in forms if n in has and n not in called | over and n not in TOP]
     if alone:
         note(f'{len(alone)} formations can be used by nobody, no battle group names them: ' + ', '.join(alone[:12]) + (' ...' if len(alone) > 12 else ''))
+    split = []                                      # the game rings together the battle groups that share a name in pool..pool4
+    for n, f in forms.items():
+        if n in has:
+            below = [a for a in acts if is_group(a) and (a.get('pool') == n or forms.get(a.get('pool')) is not None and forms[a.get('pool')].get('parent') == n)]
+            if len(below) > 1 and not any(a.get('pool') != n for a in below):
+                continue
+            if below and not set.intersection(*({a.get(k) for k in ('pool', 'pool2', 'pool3', 'pool4')} - {''} for a in below)):
+                split.append(n)
+    if split:
+        note(f'{len(split)} formations do not light up as a whole in the game, their battle groups share no name: ' + ', '.join(split[:10]) + (' ...' if len(split) > 10 else ''))
     fights = {r[0][1] for a in acts if is_group(a) for r in a.kid('slots').rows}
     out_ = sorted({a.get('pool') for a in acts if not is_group(a) and not is_hq(a)} - {a.get('pool') for a in acts if a.name in fights} - over - set(alone) - set(TOP))
     if out_ and fights:

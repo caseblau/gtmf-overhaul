@@ -98,6 +98,7 @@ On later turns the map page shows units at the goals of their orders, kept on th
 * Battle groups of two formations should not be mixed.
 * Every position has its evidence, every formation a size, every turn a briefing (notes).
 * A battle group may call on four formations: its own, its parent and two more (three if the parent is only a name). One support unit may serve any number of battle groups, also of several divisions. A formation with more support has it shared out over its battle groups. A support unit that nobody may call on is a note.
+* In the game a selected battle group rings every unit whose formation it names and every battle group that shares a name with it (read from the game's program, not seen in play). `parent` only sorts the unit list and decides replacements. So the division is kept among the four names of every battle group, and `check` on a pack notes a formation whose battle groups share no name.
 * Support units fight as much as the others. Anti-tank, self-propelled, Flak and engineer units get battle groups of their own (`groups`; one for each company with a command platoon, the tool makes them if the template has none), or send platoons into others (`attach`). Artillery, mortar and rocket units that consist of observers fight through them: the tool puts at least one observer into a battle group that may call on the unit. A unit with no platoon in any battle group is a note.
 * Key points lie at least 1500 m apart (a note).
 
