@@ -49,8 +49,10 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `defences` | trenches and works to compare with the units: `name`, `side`, `date`, `line`. Shown on the preview, not put in the game. An error if not recorded within three days of the start |
 | `places` | `name`, `at`, `kind` (`village`, `hamlet`, `height`), `value` (key point worth), `main` |
 | `formations` | see below |
-| `orders` | `{"3": [["attack", "formation id", x, y]]}`; `attack`, `move` or `recon` (scouts: goes there but keeps out of battles). Drawn on the sketches and followed by the computer. Give `attack` only for a real assault on ground the enemy holds |
-| `text` | `title`, `chapter`, `forces`, `background` and `briefings` (`{"1": {"GER": ["...", "..."]}}`); turns without a text get one made from the orders |
+| `orders` | `{"3": [["attack", "formation id", x, y]]}`; `attack`, `recon`, `move` or `retreat`. An order sets the stance of that formation with its target, and it stays until the next order: `attack` and `recon` are both attacking stances (`recon` does not keep a unit out of battle), `move` marches, `retreat` falls back. The tool puts a formation on defence on the first turn it has no order, so an attack over three turns needs an order on each. Formations without orders hold. No attack stance is written, so the computer attacks only where an order says so |
+| `boundaries` | optional `[{"name": "bnd_4rc_29rc", "side": "USSR", "between": ["ra_4grc", "ra_29grc"], "line": [[x, y], ...]}]`: drawn on the sketch as a thin black line; an order that sends a formation of `between` across the line is noted. They are not written into the game's own boundary table (format unread) |
+| `sketch` | optional. `"turns": [1, 4, 9]` names the turns with a new sketch (default: turn 1 and every turn on which two formations get a new target, or one after three turns); `"both_plans": true` draws the other side's orders too, as the game's own sketches do (default: only where its divisions stood at the start); `"ways_out": [{"name": ["to Warka", "на Варку"], "at": [x, y]}]` draws a black arrow at the map edge |
+| `text` | `title`, `chapter`, `forces`, `background` (opening text per side), `briefings` (`{"1": {"GER": ["...", "..."]}}`), `closing` (`{"GER": [...], "USSR": [...]}`: what happened after the last turn), `unit_story` (the short story of one historical unit). A turn without a text stays empty, as in the game. Nothing is made from the orders, and a date and hour at the start of a text is taken off, because the game prints its own line. The 11 languages without a translation get the English text |
 | `max_shift` | how far in metres a unit may stand from its position before it is reported, 700 |
 
 The end-of-turn text says "Historically" followed by the orders, so orders should be what the units really did.
@@ -133,6 +135,14 @@ No pack made with this tool has been played in the game yet.
 - `build` uses the same file, so single builds have the same texts.
 - `campaigns` also writes `files.tsv` beside the campaign folders: every file with its campaign, battle, the terrain it needs, size, checksum and the place it goes to in the game. `game_folder` in `campaigns.json` is the game's campaign folder (for example `data\\common\\mfo_overhaul\\shared\\camps`). The tool never copies anything into the game.
 - `squads` lists the squads the mod has (first column). A pack with an unknown squad is not written. `check x.campack2 --squads FILE` does the same for a finished pack.
+
+## Orders, sketches and texts as the game does them
+From the study `game-study/orders-briefings/STUDY.md` (24 December 2026):
+
+* The game leads its computer either by stances alone (small operations) or by script orders over a HOLD stance (its large one). The tool writes the second: HOLD for everybody on turn 1, script orders, DEF on the first turn after a formation's orders end.
+* A sketch draws the plan of the player's side: division areas as dashed ovals with their names, corps names, a small sign for each own regiment, for every attack a start arc and an arrow to the objective, dashed arrows for the other orders, a flag on an objective that is a named place, heights, boundaries. Names are sized by rank (corps 1.43, division 1.0, regiment 0.71, battalion and places 0.57). Only formations with a task are named.
+* A new sketch comes only when the plan changes; orders of the turns in between are drawn on the sketch before.
+* The text list of each side has the opening, one entry per turn and the closing text.
 
 ## Learned from the game's own ten operations
 - 30 July: nearly every battle group names four formations. Howitzer regiments never have a battle group of their own, their observers ride in the battle groups of up to six others. Anti-tank, assault gun and tank destroyer units have one to three battle groups of their own, and send single platoons into infantry battle groups.

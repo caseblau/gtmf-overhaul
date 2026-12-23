@@ -1064,7 +1064,8 @@ class Build:
             raise OpError(f'weather needs {op.turns + 1} entries: the start of every turn and the end of the last')
         if set(w) - WEATHER:
             raise OpError(f'weather {", ".join(sorted(set(w) - WEATHER))} is not known to the game: use ' + ', '.join(sorted(WEATHER)))
-        root.kid('frames').rows = [[cell(P.K_STR, f'brief_{t:02d}'), cell(P.K_STR, w[t - 1]), cell(P.K_STR, w[t])] +
+        shown = sketch_turns(op, side)
+        root.kid('frames').rows = [[cell(P.K_STR, f'brief_{t:02d}' if t in shown else ''), cell(P.K_STR, w[t - 1]), cell(P.K_STR, w[t])] +
                                    [cell(P.K_UINT, v) for v in ((op.clock(t).date() - op.start.date()).days, t - 1, 0, 0)]
                                    for t in range(1, op.turns + 1)]
         # posture of the computer's side
@@ -1073,15 +1074,15 @@ class Build:
             if f['side'] != foe or f.get('empty'):
                 continue
             a, sd = self.ai['p_' + f['id']], fcc(SIDES[foe][1])
-            # a formation goes over to the attack on the turns it has attack orders and defends what it holds from the turn after
+            # As the game's own scripted operation: every formation starts on HOLD and never gets an attack stance here.
+            # A script order sets the stance itself, with its target (attack = ATAK, recon = PICK, move = MOVE, retreat = RET);
+            # an attack stance without a target would let the computer choose where to attack.
+            # On the first turn without an order the formation is put on DEF, which ends the order and keeps it where it is.
             given = {t: {o[0] for o in os_ if o[1] == f['id']} for t, os_ in op.orders.items()}
-            state = None
-            for t in range(1, op.turns + 1):
-                now = given.get(t)
-                want = 'ATAK' if now and 'attack' in now else 'HOLD' if state is None or now else state if state == 'HOLD' and not given.get(t - 1) else 'DEF'
-                if want != state:
-                    rows.append((want, a, t, sd))
-                    state = want
+            rows.append(('HOLD', a, 1, sd))
+            for t in range(2, op.turns + 1):
+                if given.get(t - 1) and not given.get(t):
+                    rows.append(('DEF', a, t, sd))
         root.kid('ai_orders').rows = [[cell(P.K_ARR, fcc(k)), cell(P.K_ARR, (a, t, sd))] for k, a, t, sd in rows]
         Texts(op).fill(side, say)
         keep = {}
@@ -1095,19 +1096,53 @@ class Build:
                     if k in src and k not in text[l]:
                         text[l][k] = src[k]
                         keep[l].append((k, src[k]))
-        script = Script(op, self.ai, text['eng']).data(say)
+        script = Script(op, self.ai, text['eng'], side, shown).data(say)
         for l in text:
             have = {k for k, _ in keep[l]}
             keep[l] += [(k, v) for k, v in text[l].items() if k not in have]
         new = {('desc', 'loc_def'): P.dump(base.name, root), ('scripts', 'loc_def'): script,
                ('text', 'loc_eng'): P.dump_text('loc_eng', keep['eng']), ('text', 'loc_rus'): P.dump_text('loc_rus', keep['rus'])}
-        return oid, P.pack_bytes([(n, k, l, new.get((n, l), d)) for n, k, l, d in base.items])
+        items = [(n, k, l, new.get((n, l), d)) for n, k, l, d in base.items]
+        have = {l for n, _, l, _ in items if n == 'text'}
+        kind = next(k for n, k, l, _ in items if n == 'text')
+        at = max(i for i, it in enumerate(items) if it[0] == 'text') + 1
+        # the game's own packs carry 13 languages; where no translation is given the English text stands in
+        items[at:at] = [('text', kind, l, P.dump_text(l, keep['eng'])) for l in LANGS if l not in have]
+        return oid, P.pack_bytes(items)
 
 
 # ================================================================ briefings
+LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_ita', 'loc_fra', 'loc_spa', 'loc_bra', 'loc_por', 'loc_pol', 'loc_cze']
+STAMP = re.compile(r'^\s*\d{1,2}[:.]\d{2}(\s*(h|ч\.?))?\s*,\s*\d{1,2}\.?\s+[^\s.,]+\s*(\d{4}\s*(г\.?)?)?\s*[.:]\s*')
+
+
+def sketch_turns(op, side):
+    """the turns that get a new sketch: the first, and every turn on which the plan changes (an order to a new target).
+    "sketch": {"turns": [1, 4, 9]} in the operation file names them by hand."""
+    sk = op.d.get('sketch', {})
+    if sk.get('turns'):
+        return sorted({1} | {int(t) for t in sk['turns'] if 1 <= int(t) <= op.turns})
+    both = sk.get('both_plans', False)
+    out, last = [1], {}
+    for t in range(1, op.turns + 1):
+        new = 0
+        for o in op.orders.get(t, []):
+            if len(o) != 4 or o[1] not in op.by or not (both or op.by[o[1]]['side'] == side):
+                continue
+            sq = (int(o[2] // SQ), int(o[3] // SQ))
+            new += last.get(o[1]) != sq
+            last[o[1]] = sq
+        # the game redraws on about half of the turns: here when two or more formations get a new target,
+        # or one after three turns with the same sketch. Orders in between are drawn on the sketch before.
+        if t > 1 and (new >= 2 or new and t - out[-1] >= 4):
+            out.append(t)
+    return out
+
+
 class Texts:
+    # the order kinds the game's program knows, and the stance each one sets: attack ATAK, recon PICK, move MOVE, retreat RET
     VERB = {'attack': ('attack towards', 'атака, направление:'), 'move': ('move to', 'выдвижение в район:'),
-            'recon': ('scout towards', 'разведка, направление:')}
+            'recon': ('probe towards', 'разведка боем, направление:'), 'retreat': ('fall back to', 'отход в район:')}
     WIND = [('east', 'к востоку'), ('north-east', 'к северо-востоку'), ('north', 'к северу'), ('north-west', 'к северо-западу'),
             ('west', 'к западу'), ('south-west', 'к юго-западу'), ('south', 'к югу'), ('south-east', 'к юго-востоку')]
 
@@ -1154,43 +1189,38 @@ class Texts:
         month = (f'{MONTH[c.month][0]}, {c.year}', f'{MONTH_RU[c.month]} {c.year} г.')
         say('op_chap', [f'{name[l]}\n\x06{month[l]}\n\x06' + ('USSR - Germany', 'СССР - Германия')[l] for l in (0, 1)])
         last = camp and op.id == camp['operations'][-1]
-        done = two(camp['historical_outcome']) if last and camp.get('historical_outcome') else None
-        say('op_hist_bkgnd', [['', done[l]] if done else [''] for l in (0, 1)])       # first page empty, as the game has it
+        # the game keeps the story of one historical unit here (shown with that unit), not the outcome of the campaign
+        story = d.get('unit_story')
+        say('op_hist_bkgnd', [['', two(story)[l]] if story else [''] for l in (0, 1)])
         hand = d.get('briefings', {})
         full = {'GER': [[], []], 'USSR': [[], []]}
         for s in ('GER', 'USSR'):
-            other = 'USSR' if s == 'GER' else 'GER'
             back = two(d.get('background', {}).get(s, title))
             if camp and op.id == camp['operations'][0] and camp.get('introduction', {}).get(s):
                 back = two(camp['introduction'][s])             # the campaign opens with its introduction
             for b in camp.get('between_battles', []) if camp else []:
                 if b['before'] == op.id:
                     back = [f'{x}\n\n{y}' for x, y in zip(two(b['text']), back)]
+            end = self.closing(s)
             for l in (0, 1):
                 full[s][l].append(back[l])
                 for t in range(1, op.turns + 1):
-                    mine, theirs = self.tasks(t, s, l), self.tasks(t, other, l)
+                    # only what was written for this side and turn; the game prints date, hour and turn itself,
+                    # never lists the script, and a quiet turn has no text
                     h = hand.get(str(t), {}).get(s)
-                    v = [two(h)[l] if h else (f'{self.when(t, 0)}. Turn {t} of {op.turns}.', f'{self.when(t, 1)}. Ход {t} из {op.turns}.')[l]]
-                    v.append((('Our tasks by the plan: ', 'Задачи наших частей по плану: ')[l] + '; '.join(mine) + '.') if mine else
-                             ('No attacks are planned: hold the line, patrol, resupply.', 'Активных действий не планируется: удерживать рубежи, вести разведку, пополниться.')[l])
-                    if theirs:
-                        v.append(('Intelligence expects: ', 'Разведка доносит: ')[l] + '; '.join(theirs) + '.')
-                    full[s][l].append('\n\n'.join(v))
+                    full[s][l].append(STAMP.sub('', two(h)[l], count=1) if h else '')
+                full[s][l].append(end[l])                       # after the last turn: what happened then
         say('op_canvas', full['USSR'])
         say('op_canvas1', full['GER'])
-        for t in range(1, op.turns + 1):
-            say(f'brief_{t:02d}', [full[side][l][t] for l in (0, 1)])
-            a, b, r = [], [], []
-            for l in (0, 1):
-                mine, theirs = self.tasks(t, side, l), self.tasks(t, foe, l)
-                a.append(mine[0] if mine else ('Hold the line, patrol, resupply', 'Удерживать рубежи, разведка, пополнение')[l])
-                b.append(full[side][l][t].split('\n\n', 1)[1].replace('\n\n', '\n'))
-                r.append((f'Historically ({self.when(t, 0)}): ', f'Исторически ({self.when(t, 1)}): ')[l] +
-                         ('; '.join(mine + theirs) or ('no major fighting', 'без крупных боёв')[l]) + '.')
-            say(f'turn{t:02d}', a)
-            say(f'turn{t:02d}_plan', b)
-            say(f'turn{t:02d}_result', r)
+
+    def closing(self, side):
+        op, d, camp = self.op, self.op.d.get('text', {}), self.op.campaign
+        c = d.get('closing')
+        if isinstance(c, dict):
+            c = c.get(side)
+        if not c and camp and op.id == camp['operations'][-1]:
+            c = camp.get('historical_outcome')
+        return two(c) if c else ['', '']
 
 
 # ================================================================ briefing sketches and the computer's orders (AZSC)
@@ -1199,8 +1229,25 @@ class Script:
     OP = {n: i for i, n in enumerate(NAMES)}
     COL = {'GER': 0xff3333ff, 'USSR': 0xffff0000}
 
-    def __init__(self, op, ai, eng):
-        self.op, self.ai = op, ai
+    SIZE = {'corps': 1.4286, 'division': 1.0, 'regiment': 0.7143, 'battalion': 0.5714}
+
+    def __init__(self, op, ai, eng, side='GER', shown=None):
+        self.op, self.ai, self.side = op, ai, side
+        self.shown = shown or list(range(1, op.turns + 1))
+        self.both = op.d.get('sketch', {}).get('both_plans', False)
+        kids = collections.defaultdict(list)
+        for f in op.forms:
+            if f.get('parent'):
+                kids[f['parent']].append(f)
+        self.rank = {}
+        for f in op.forms:                                         # size of a name by its rank, as the game writes them
+            lv = f.get('level')
+            if lv in ('army', 'corps') or any(kids.get(q['id']) for q in kids.get(f['id'], [])):
+                self.rank[f['id']] = 'corps'
+            elif lv == 'division' or kids.get(f['id']):
+                self.rank[f['id']] = 'division'
+            else:
+                self.rank[f['id']] = 'battalion' if lv == 'battalion' else 'regiment'
 
     def i(self, name, *args):
         return (self.OP[name], list(args))
@@ -1208,22 +1255,52 @@ class Script:
     def pt(self, x, y):
         return [(0, x / self.op.W), (0, y / self.op.H)]           # lines count y from the south edge
 
-    def stroke(self, pts, col, width=0.003774, head=0.0):
-        return [self.i('pen', (3, 0), (4, col), (0, width)), self.i('line_style', (3, 1), (0, 0.0), (3, 1), (0, head)),
+    def stroke(self, pts, col, width=0.003774, head=0.0, dash=False):
+        # the first value of pen: 3 = a dashed line, as in the game's own sketches
+        return [self.i('pen', (3, 3) if dash else (4, 0), (4, col), (0, width)), self.i('line_style', (3, 1), (0, 0.0), (3, 1), (0, head)),
                 self.i('line', *[v for p in pts for v in self.pt(*p)])]
 
     def dashed(self, pts, col):
-        out = []
-        for a, b in zip(pts, pts[1:]):
-            L = math.hypot(b[0] - a[0], b[1] - a[1])
-            n = max(1, int(L / 350))
-            for k in range(n):
-                p = [(a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n) for s in (k, k + 0.6)]
-                out += self.stroke(p, col)
-        return out
+        return self.stroke(pts, col, dash=True)
+
+    def area(self, pts, col):
+        return [self.i('brush', (4, col)), self.i('polygon', *[v for q in pts for v in self.pt(*q)])]
+
+    def label(self, say, key, name, x, y, size, anchor=0):
+        """a name with its left end (anchor 0) or its middle (anchor 1) at x, y; text boxes count y from the north edge"""
+        op, nm = self.op, two(name)
+        say(key, nm)
+        k = size / 0.7143
+        w, h = (0.075 * len(nm[0]) + 0.03) * k / op.cols, 0.018 * k
+        cx = x / op.W + (0 if anchor else w / 2)
+        cx, cy = min(max(cx, w / 2), 1 - w / 2), min(max(1 - y / op.H, h), 1 - h)
+        for k in range(1, 9):                                      # names do not lie on each other
+            if not any(abs(cx - bx) < (w + bw) / 2 and abs(cy - by) < h + bh for bx, by, bw, bh in self.boxes):
+                break
+            cy = min(max(cy + (2 * h if k % 2 else -2 * h) * ((k + 1) // 2), h), 1 - h)
+        self.boxes.append((cx, cy, w, h))
+        return [self.i('text_color', (4, 0xff333333)), self.i('text', (2, key), (0, cx - w / 2), (0, cy - h), (0, cx + w / 2), (0, cy + h), (0, size), (4, 0), (3, 3))]
+
+    def place(self, f, t, follow):
+        """where a formation stands on turn t: the middle of its groups, or the target of its last order before t"""
+        here = [b['at'] for b in f.get('groups', []) if isinstance(b.get('at'), (list, tuple)) and int(b.get('turn', f.get('turn', 1))) <= t]
+        if not here:
+            return None
+        p = [sum(v[k] for v in here) / len(here) for k in (0, 1)]
+        if follow:
+            for u in range(1, t):
+                for o in self.op.orders.get(u, []):
+                    if len(o) == 4 and o[1] == f['id']:
+                        p = [o[2], o[3]]
+        return p
 
     def draw(self, t, say):
-        op, out = self.op, []
+        """the plan of one side: areas and names of the formations, start lines and arrows of the orders, objectives,
+        heights and boundaries. Of the other side only where its divisions stood at the start, unless "both_plans" is set."""
+        op, out, texts = self.op, [], []
+        self.boxes = []
+        C, BLACK = self.COL, 0xff000000
+        nxt = min((u for u in self.shown if u > t), default=op.turns + 1)
         for line, s, off in ((l, s, o) for l in (op.front_on(t)['front'] if op.draw_front else []) for s, o in (('GER', -90), ('USSR', 90))):
             side = []
             for a, b in zip(line, line[1:]):
@@ -1233,52 +1310,105 @@ class Script:
                 k = off if op.side_on(t, *mid) == 'USSR' else -off
                 side += [(a[0] + nx * k, a[1] + ny * k), (b[0] + nx * k, b[1] + ny * k)]
             clamp = lambda p: (min(max(p[0], 0), op.W), min(max(p[1], 0), op.H))
-            out += self.stroke([clamp(p) for p in side], self.COL[s])
-        used = []
+            out += self.stroke([clamp(p) for p in side], C[s], dash=s != self.side)
+        for k, b in enumerate(op.d.get('boundaries', [])):       # boundaries between formations: thin black lines
+            if b.get('side') in (None, self.side) or self.both:
+                out += self.stroke([tuple(p) for p in b['line']], BLACK, width=0.00132)
+                if b.get('name'):
+                    q = b['line'][len(b['line']) // 2]
+                    texts += self.label(say, f'opb_bnd_{k:02d}', b['name'], q[0] + 120, q[1] + 160, self.SIZE['battalion'])
+        # where everybody stands
+        spot, div, corps = {}, collections.defaultdict(list), collections.defaultdict(list)
         for f in op.forms:
-            here = [b['at'] for b in f['groups'] if int(b.get('turn', f.get('turn', 1))) <= t]
-            if not here:
+            mine = f['side'] == self.side
+            p = self.place(f, t, mine or self.both)
+            if p is None:
                 continue
-            p = [sum(v[k] for v in here) / len(here) for k in (0, 1)]
-            for u in range(1, t):                                  # where its earlier orders have taken it
-                for o in op.orders.get(u, []):
-                    if o[1] == f['id']:
-                        p = [o[2], o[3]]
-            for _ in range(12):
-                near = [q for q in used if math.hypot(q[0] - p[0], q[1] - p[1]) < 520]
-                if not near:
-                    break
-                p = [p[0], p[1] + (-260 if f['side'] == 'GER' else 260)]
-            p = [min(max(p[0], 300), op.W - 300), min(max(p[1], 300), op.H - 300)]
-            used.append(p)
-            c = self.COL[f['side']]
-            r = 190
+            spot[f['id']] = p
+            top = f
+            while self.rank[top['id']] not in ('division', 'corps') and top.get('parent') in op.by:
+                top = op.by[top['parent']]
+            if self.rank[top['id']] in ('division', 'corps'):
+                div[top['id']].append(p)
+            while top.get('parent') in op.by:                      # the corps above: only its name, in the middle of its troops
+                top = op.by[top['parent']]
+                if self.rank[top['id']] == 'corps':
+                    corps[top['id']].append(p)
+        for fid, ps in corps.items():
+            if True:
+                texts += self.label(say, 'opb_' + fid[:26], op.by[fid].get('short') or op.by[fid]['name'], sum(p[0] for p in ps) / len(ps),
+                                    sum(p[1] for p in ps) / len(ps) + (900 if op.by[fid]['side'] == 'USSR' else -900), self.SIZE['corps'], anchor=1)
+        for fid, ps in div.items():                                # a division: a dashed oval round its regiments, with its name
+            f = op.by[fid]
+            if self.rank[fid] == 'corps' or (len(ps) == 1 and self.rank[fid] != 'division'):
+                continue                                           # corps troops and lone units get no oval
+            cx, cy = sum(p[0] for p in ps) / len(ps), sum(p[1] for p in ps) / len(ps)
+            rx = min(max(max(abs(p[0] - cx) for p in ps) + 300, 520), 2400)
+            ry = min(max(max(abs(p[1] - cy) for p in ps) + 300, 420), 2400)
+            cx, cy = min(max(cx, rx), op.W - rx), min(max(cy, ry), op.H - ry)
+            out += self.stroke([(cx + rx * math.cos(a * math.pi / 18), cy + ry * math.sin(a * math.pi / 18)) for a in range(37)], C[f['side']], dash=True)
+            texts += self.label(say, 'opb_' + fid[:26], f.get('short') or f['name'], cx, cy + ry - 150, self.SIZE['division' if len(ps) > 1 or self.rank[fid] == 'division' else 'regiment'], anchor=1)
+        named = set()
+        for f in op.forms:                                         # own regiments: a small sign where they stand
+            if f['id'] not in spot or (f['id'] in div and self.rank[f['id']] == 'division' and len(div[f['id']]) > 1) or not (f['side'] == self.side or self.both):
+                continue
+            p, c, r = spot[f['id']], C[f['side']], 130
             if f.get('arm') == 'tank':
-                out += [self.i('brush', (4, c)), self.i('polygon', *[v for q in ((r, 0), (0, r * .6), (-r, 0), (0, -r * .6)) for v in self.pt(p[0] + q[0], p[1] + q[1])])]
+                out += self.area([(p[0] + r, p[1]), (p[0], p[1] + r * .6), (p[0] - r, p[1]), (p[0], p[1] - r * .6)], c)
             else:
-                out += self.stroke([(p[0] + r * math.cos(a * math.pi / 12), p[1] + r * math.sin(a * math.pi / 12)) for a in range(25)], c)
-            key = 'op_sk_' + f['id'][:25]
-            nm = two(f.get('short') or f['name'])
-            say(key, nm)
-            w = (0.075 * len(nm[0]) + 0.03) / op.cols
-            cx, cy = min(max((p[0] + 260) / op.W + w / 2, w / 2), 1 - w / 2), 1 - p[1] / op.H
-            out += [self.i('text_color', (4, 0xff333333)), self.i('text', (2, key), (0, cx - w / 2), (0, cy - .018), (0, cx + w / 2), (0, cy + .018), (0, 0.7143), (4, 0), (3, 3))]
-            for kind, fid, x, y in op.orders.get(t, []):
-                if fid == f['id'] and math.hypot(x - p[0], y - p[1]) > 600:
-                    mid = ((p[0] + x) / 2 + (y - p[1]) * .08, (p[1] + y) / 2 - (x - p[0]) * .08)
-                    curve = [((1 - s) ** 2 * p[0] + 2 * s * (1 - s) * mid[0] + s * s * x, (1 - s) ** 2 * p[1] + 2 * s * (1 - s) * mid[1] + s * s * y)
-                             for s in (k / 24 for k in range(25))]
-                    if kind == 'move':
-                        out += self.dashed(curve, c)
-                        out += self.stroke(curve[-3:], c, head=0.0389)
-                    else:
-                        out += self.stroke(curve, c, head=0.0389)
-        return out + [self.i('commit_lines'), self.i('commit_text'), self.i('ret')]
+                out += self.stroke([(p[0] + r * math.cos(a * math.pi / 8), p[1] + r * math.sin(a * math.pi / 8)) for a in range(17)], c)
+        flags, moved = {}, set()
+        for u in range(t, nxt):                                    # the orders until the next sketch
+            for o in op.orders.get(u, []):
+                if len(o) != 4 or o[1] not in spot or not (op.by[o[1]]['side'] == self.side or self.both):
+                    continue
+                kind, fid, x, y = o
+                f, p = op.by[fid], spot[fid]
+                c, L = C[f['side']], math.hypot(x - p[0], y - p[1])
+                if L < 500:
+                    continue
+                ux, uy = (x - p[0]) / L, (y - p[1]) / L
+                a0, R = math.atan2(uy, ux), 330
+                if kind == 'attack' and fid not in moved:          # start line: an arc that bulges towards the objective
+                    out += self.stroke([(p[0] + R * math.cos(a0 + d * math.pi / 180), p[1] + R * math.sin(a0 + d * math.pi / 180)) for d in range(-80, 81, 10)], c)
+                s0 = (p[0] + ux * R, p[1] + uy * R) if fid not in moved else tuple(p)
+                moved.add(fid)
+                spot[fid] = [x, y]                                 # a later order in this sketch starts where this one ends
+                mid = ((s0[0] + x) / 2 + (y - s0[1]) * .08, (s0[1] + y) / 2 - (x - s0[0]) * .08)
+                curve = [((1 - k) ** 2 * s0[0] + 2 * k * (1 - k) * mid[0] + k * k * x, (1 - k) ** 2 * s0[1] + 2 * k * (1 - k) * mid[1] + k * k * y)
+                         for k in (j / 24 for j in range(25))]
+                out += self.stroke(curve, c, head=0.0264, dash=kind != 'attack')
+                if fid not in named and not (fid in div and self.rank[fid] == 'division'):   # only formations with a task are named
+                    named.add(fid)
+                    texts += self.label(say, 'opb_' + fid[:26], f.get('short') or f['name'], p[0] + 170, p[1] - 60, self.SIZE[self.rank[fid]])
+                if kind == 'attack' and op.places:
+                    k, pl = min(enumerate(op.places), key=lambda e: math.hypot(e[1]['at'][0] - x, e[1]['at'][1] - y))
+                    if math.hypot(pl['at'][0] - x, pl['at'][1] - y) < 700:
+                        flags[k] = 'USSR' if f['side'] == 'GER' else 'GER'
+        for k, pl in enumerate(op.places):
+            x, y = pl['at'][:2]
+            if k in flags:                                         # an objective: the flag of the side that holds it, and its name
+                c = C[flags[k]]
+                out += self.stroke([(x, y), (x, y + 420)], c)
+                out += self.area([(x, y + 420), (x + 300, y + 320), (x, y + 220)], c)
+            if pl.get('kind') == 'height':                         # heights: a small triangle and the number
+                out += self.area([(x - 90, y - 60), (x + 90, y - 60), (x, y + 100)], C[op.side_on(t, x, y)])
+            if k in flags or pl.get('kind') == 'height':
+                texts += self.label(say, f'opb_pl_{k:02d}', pl['name'], x + 130, y - 110, self.SIZE['battalion'])
+        for k, e in enumerate(op.d.get('sketch', {}).get('ways_out', [])):   # where a road leaves the map: a black arrow and the town's name
+            x, y = e['at'][:2]
+            dx, dy = (-1 if x < SQ else 1 if x > op.W - SQ else 0), (-1 if y < SQ else 1 if y > op.H - SQ else 0)
+            if not (dx or dy):
+                dy = 1
+            a = (min(max(x, 60), op.W - 60), min(max(y, 60), op.H - 60))
+            out += self.stroke([(a[0] - dx * 520, a[1] - dy * 520), a], BLACK, width=0.00132, head=0.0191)
+            texts += self.label(say, f'opb_way_{k:02d}', e['name'], a[0] - dx * 560 - (560 if dx > 0 else 0), a[1] - dy * 620, self.SIZE['battalion'])
+        return out + texts + [self.i('commit_lines'), self.i('commit_text'), self.i('ret')]
 
     def data(self, say):
         op, i = self.op, self.i
-        keys = [f'brief_{t:02d}' for t in range(1, op.turns + 1)]
-        fn = {f'draw_{k}': self.draw(t, say) for t, k in enumerate(keys, 1)}
+        keys = [f'brief_{t:02d}' for t in self.shown]             # a sketch only where the plan changes
+        fn = {f'draw_brief_{t:02d}': self.draw(t, say) for t in self.shown}
         ox, oy = -(op.W / 2 + 1024), -(op.H / 2 + 1024)
         fn['settings'] = [i('font', (2, 'handw')), i('line_scale', (0, op.W), (0, op.H), (0, 1.0), (0, ox), (0, oy)),
                           i('text_scale', (0, op.W), (0, op.H), (0, 0.4), (0, ox), (0, oy)), i('ret')]
@@ -1611,11 +1741,28 @@ def check_pack(path, squads=None):
     for r in frames:
         if r[0] and r[0] not in fns:
             err(f'no sketch {r[0]}')
-        if r[0] and r[0] not in pk.T['eng']:
-            err(f'no text for {r[0]}')
-    for t in range(1, turns + 1):
-        if f'turn_{t:02d}' not in fns:
-            err(f'no script for turn {t}')
+    if not frames or not frames[0][0]:
+        err('the first turn has no sketch')
+    side_txt = pk.T['eng'].get('op_canvas1' if unfcc(user) == 'GER' else 'op_canvas', [])
+    if len(side_txt) != turns + 2:
+        err(f'the briefing text has {len(side_txt)} entries; the game wants {turns + 2}: the opening, one for each turn, and the closing text')
+    else:
+        if not side_txt[-1].strip():
+            note('no closing text after the last turn (what happened historically)')
+        stamped = [t for t in range(1, turns + 1) if STAMP.match(side_txt[t])]
+        if stamped:
+            note(f'{len(stamped)} turn texts start with a date and hour; the game prints its own line with date, hour and turn above each text')
+    langs = {l for n, _, l, _ in pk.items if n == 'text'}
+    if len(langs) < len(LANGS):
+        note(f'text in {len(langs)} of the game\'s {len(LANGS)} languages')
+    loose = collections.Counter()
+    for k, a in root.kid('ai_orders').table():
+        k = k if isinstance(k, (tuple, list)) else (k, 0, 0, 0)
+        if a[2] != user and unfcc(k[0]) in ('ATAK', 'FREE', 'PICK') and not k[3]:
+            loose[unfcc(k[0])] += 1
+    if loose:
+        note('stances that let the computer choose its own targets: ' + ', '.join(f'{n} {k}' for k, n in loose.items()) +
+             '; the game uses them only in operations without script orders')
     if unended:
         note(f'the orders of {len(unended)} turns have no end mark ("break"); harmless, but the game\'s own have one: turn ' + ', '.join(map(str, unended[:8])) + (' ...' if len(unended) > 8 else ''))
     ring, kinds, lost = {}, collections.Counter(), []
@@ -1632,7 +1779,7 @@ def check_pack(path, squads=None):
         if known and a not in known:
             lost.append(f'turn {t} {a}')
     if orders:
-        note('orders: ' + ', '.join(f'{n} {k}' for k, n in kinds.most_common()) + '; a scouting unit (recon) moves but keeps out of battles')
+        note('orders: ' + ', '.join(f'{n} {k}' for k, n in kinds.most_common()) + ('; recon is an attacking order too (stance PICK in the game\'s program), it does not keep a unit out of battle' if kinds.get('recon') else ''))
     if lost:
         err(f'{len(lost)} orders reach nobody, no platoon has that AI name: ' + ', '.join(lost[:4]) + (' ...' if len(lost) > 4 else ''))
     if ring:
@@ -1830,7 +1977,7 @@ def check_op(op, g, jobs):
                 err(f'turn {t}: order {o} names no formation')
                 continue
             if o[0] not in Texts.VERB:
-                err(f'turn {t}: order {o}: use attack, move or recon')
+                err(f'turn {t}: order {o}: use attack, recon, move or retreat')
             f = op.by[o[1]]
             come = min([int(b.get('turn', f.get('turn', 1))) for b in f['groups']] or [int(f.get('turn', 1))])
             if t < come:
@@ -1845,6 +1992,48 @@ def check_op(op, g, jobs):
         note(f'{len(far)} attacks aim at the outer ring of squares, where nothing can be fought over: ' + ', '.join(far[:6]) + (' ...' if len(far) > 6 else ''))
     own, long_way = [], []
     where = {f['id']: [tuple(b['at'][:2]) for b in f.get('groups', []) if isinstance(b.get('at'), (list, tuple))] for f in op.forms}
+    # boundaries between formations: nobody is ordered across his own
+    def side_of(line, x, y):
+        best = None
+        for (ax, ay), (bx, by) in zip(line, line[1:]):
+            L2 = (bx - ax) ** 2 + (by - ay) ** 2 or 1
+            k = min(max(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L2, 0), 1)
+            d = math.hypot(x - ax - k * (bx - ax), y - ay - k * (by - ay))
+            if best is None or d < best[0]:
+                best = (d, (bx - ax) * (y - ay) - (by - ay) * (x - ax))
+        return best[1]
+    crossed = []
+    for b in op.d.get('boundaries', []):
+        line = [tuple(q[:2]) for q in b.get('line', [])]
+        if len(line) < 2:
+            err(f'boundary {two(b.get("name", "?"))[0]}: a line needs at least two points')
+            continue
+        tops = set(b.get('between', []))
+        for q in tops - set(op.by):
+            err(f'boundary {two(b.get("name", "?"))[0]}: no formation {q}')
+        for f in op.forms:
+            up, q = False, f
+            while q:
+                up |= q['id'] in tops
+                q = op.by.get(q.get('parent'))
+            if not up or not where.get(f['id']):
+                continue
+            c = [sum(v[k] for v in where[f['id']]) / len(where[f['id']]) for k in (0, 1)]
+            s0 = side_of(line, *c)
+            crossed += [f'turn {t} {f["id"]}' for t, v in sorted(op.orders.items()) for o in v
+                        if len(o) == 4 and o[1] == f['id'] and s0 * side_of(line, o[2], o[3]) < 0]
+    if crossed:
+        note(f'{len(crossed)} orders send a formation across its boundary: ' + ', '.join(crossed[:6]) + (' ...' if len(crossed) > 6 else ''))
+    # briefing texts
+    txt, tx = op.d.get('text', {}), Texts(op)
+    for sd in ('GER', 'USSR'):
+        if not tx.closing(sd)[0].strip():
+            note(f'no closing text for the {sd} player: add "closing" to the texts (what happened after the last turn)')
+    stamped = sum(1 for v in txt.get('briefings', {}).values() for h in v.values() if h and STAMP.match(two(h)[0]))
+    if stamped:
+        note(f'{stamped} turn texts start with a date and hour; the game prints its own, so the tool takes them off')
+    if any(o[0] == 'recon' for v in op.orders.values() for o in v if o):
+        note('recon orders: in the game this is an attacking order too (stance PICK), not a way to keep a unit out of battle')
     for t, v in sorted(op.orders.items()):
         for o in v:
             if len(o) != 4 or o[1] not in op.by:
