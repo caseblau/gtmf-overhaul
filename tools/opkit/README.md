@@ -41,7 +41,7 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `map.lines` | `road`, `rail`, `river`, `woods` (lists of lines or outlines), `crossing` (points); or the name of a JSON file with them, which `lines` writes. A river without a crossing cannot be passed |
 | `start`, `turns`, `hours_per_turn` | `"1944-08-08 10:00"`, number of turns, 4 |
 | `weather` | `clear`, `cloudy`, `rain` or `fog`; or a list of turns + 1 values |
-| `front` | front line on the first turn |
+| `front` | front line on the first turn. It is data for the checks (which side a place is on, how far back a headquarters stands) and is not drawn. `"draw_front": true` draws it on the briefing sketches and the map page |
 | `front_by_turn` | optional `{"5": [[x, y], ...]}`, for the briefing sketches and the map page |
 | `german_ground` | outline of the German-held area on the first turn |
 | `air` | turns on which air support arrives, `{"GER": [2, 5], "USSR": [3]}` |

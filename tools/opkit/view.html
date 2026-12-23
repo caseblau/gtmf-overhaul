@@ -89,7 +89,7 @@ function ground(){
 function over(){
   const lit=hov||sel,fam=lit&&kin(lit),box=svg.getBoundingClientRect(),k=Math.max(v.w/box.width,v.h/box.height)||1,z=Math.min(1.5,Math.max(.62,16/k*.62+.38)),q=k*z;   // metres in a pixel, symbol scale
   let s='';const st=state(turn),known=st.from===turn;
-  s+=`<path d="${st.front.map(P).join('')}" fill="none" stroke="#1d1b16" stroke-width="${known?3.5:2}" ${known?'':'stroke-dasharray="9 7"'} stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  if(D.draw_front) s+=`<path d="${st.front.map(P).join('')}" fill="none" stroke="#1d1b16" stroke-width="${known?3.5:2}" ${known?'':'stroke-dasharray="9 7"'} stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   const U=units(turn),boxes=[],names=$('l_name').checked,text=[];
   const put=(x,y,t,size,c,w,spots,force,op)=>{const tw=[...t].length*size*.56*k,th=size*1.2*k;let best=null,bs=1e18;
     for(const [ax,ay] of spots){const b=[x+ax-tw/2,y+ay-th/2,x+ax+tw/2,y+ay+th/2];let h=0;for(const o of boxes)h+=Math.max(0,Math.min(b[2],o[2])-Math.max(b[0],o[0]))*Math.max(0,Math.min(b[3],o[3])-Math.max(b[1],o[1]));if(h<bs){bs=h;best=b}if(!h)break}
@@ -126,7 +126,7 @@ function side(){
   const br=D.briefs[turn]||{};
   $('side').innerHTML=`<h2>${esc(D.title)}</h2><p class="dim">Click a unit to see its strength, equipment and orders.</p>
   <h3>What happens this turn</h3>${list((D.orders[turn]||[]).map(o=>`<span class="${by[o[1]].side}">${esc(by[o[1]].name)}</span>: ${o[0]} towards ${esc(D.goals[turn+':'+o[2]+':'+o[3]])}`))||'<p>No major attacks.</p>'}
-  ${turn>1?`<p class="dim">Units stand where their orders and the front have taken them, worked out from the orders, not recorded.${state(turn).from===turn?'':` The dashed line is the front of turn ${state(turn).from}.`}</p>`:''}
+  ${turn>1?`<p class="dim">Units stand where their orders and the front have taken them, worked out from the orders, not recorded.${state(turn).from===turn||!D.draw_front?'':` The dashed line is the front of turn ${state(turn).from}.`}</p>`:''}
   ${(n=>n.length?`<h3>Ground taken this turn</h3>${list(n.map(x=>`${esc(x.time)}: ${x.side?`<span class="${x.side}">${SIDE[x.side]}</span>, `:''}${esc(x.name)}${x.source?`<br><span class="dim">${esc(x.source)}</span>`:''}`))}`:'')((D.fronts[turn]||{news:[]}).news)}
   ${['USSR','GER'].filter(s=>br[s]).map(s=>`<details><summary>${SIDE[s]} briefing</summary><p class="brief">${esc(br[s])}</p></details>`).join('')}
   <details ${D.open.length?'':'hidden'}><summary>Still open: ${D.open.length}</summary>${list(D.open.map(esc))}</details>

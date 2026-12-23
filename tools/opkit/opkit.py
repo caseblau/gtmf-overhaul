@@ -196,6 +196,8 @@ class Op:
         self.turns, self.hours = int(d['turns']), int(d.get('hours_per_turn', 4))
         self.frozen = self.start.month in (12, 1, 2)       # marsh and ponds carry
         self.front, self.ground = d['front'], d['german_ground']
+        # the front line is data for the side checks; it is drawn on the sketches and the map page only if asked for
+        self.draw_front = bool(d.get('draw_front', d['map'].get('draw_front', False)))
         self.places = d.get('places', [])
         self.forms = d['formations']
         self.fours = None
@@ -1171,7 +1173,7 @@ class Script:
 
     def draw(self, t, say):
         op, out = self.op, []
-        for line, s, off in ((l, s, o) for l in op.front_on(t)['front'] for s, o in (('GER', -90), ('USSR', 90))):
+        for line, s, off in ((l, s, o) for l in (op.front_on(t)['front'] if op.draw_front else []) for s, o in (('GER', -90), ('USSR', 90))):
             side = []
             for a, b in zip(line, line[1:]):
                 L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
@@ -2279,7 +2281,7 @@ def battle(path):
                 clocks=[clock(t) for t in range(1, op.turns + 1)], ground=op.ground, front=op.front, fronts={t: v for t, v in op.fronts.items() if t > 1 or v['news']},
                 lines={k: v for k, v in op.lines.items() if k != 'crossing'}, nodes=[[n['mx'], n['my']] for n in g.nodes],
                 places=[dict(name=two(p['name'])[0], at=p['at'], value=p.get('value', 0)) for p in op.places],
-                defences=[dict(side=w['side'], line=w['line']) for w in op.d.get('defences', [])], forms=forms, orders=op.orders,
+                draw_front=op.draw_front, defences=[dict(side=w['side'], line=w['line']) for w in op.d.get('defences', [])], forms=forms, orders=op.orders,
                 goals={f'{t}:{o[2]}:{o[3]}': txt.where(o[2], o[3], 0) for t, v in op.orders.items() for o in v}, briefs=briefs,
                 open=[t for _, t in check_op(op, g, b.jobs) + [('note', n) for n in b.notes]])
 
