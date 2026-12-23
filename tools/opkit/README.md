@@ -5,7 +5,8 @@ Turns one text file, `operation.json`, into the two operation packs the game loa
 ```
 python3 opkit.py new       <folder> --id 08_08_Name --sw LAT,LON --squares 14,14 --start "1944-08-08 10:00" --turns 21 --packs ../packs --base <pack>
 python3 opkit.py lines     <operation.json> road=FILE[:LAYER[:FIELD=VALUE,VALUE]] river=... rail=... woods=...
-python3 opkit.py view      <operation.json> [-o map.html] a map page: zoom, step through the turns, click a unit
+python3 opkit.py fronts    <operation.json> gains.json [lines.csv ...]   the front of every turn, written to fronts.json
+python3 opkit.py view      <operation.json> [more ...] [-o map.html]    a map page: zoom, step through the turns, click a unit
 python3 opkit.py sheet     <operation.json>              every unit: place, evidence, recorded size, what it has in the game
 python3 opkit.py templates <packs folder> [text]        formations that can be cloned
 python3 opkit.py check     <operation.json | x.campack2> rules of the engine and of placement
@@ -52,6 +53,15 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `max_shift` | how far in metres a unit may stand from its position before it is reported, 700 |
 
 The end-of-turn text says "Historically" followed by the orders, so orders should be what the units really did.
+
+### The front of every turn
+
+`fronts` starts from `german_ground` and moves the front with what happened, in order of time. It writes `fronts.json` beside the operation file. If that file is there, the sketches and the map page use it and `front_by_turn` is ignored. Run it again after changing a source.
+
+* `gains.json`: `[{"time": "1944-08-08 23:30", "side": "GER", "at": [10544, 6734], "radius": 550, "name": "Michalow", "source": "corps report"}]`. The side takes the ground within `radius` metres and the way there from its own ground. Pockets a few hundred metres wide between two gains are closed. Record every place that changes hands, both ways. Use the clock of `start`.
+* A CSV with the columns `date, part, order, lat_wgs84, lon_wgs84, source`: pieces of front line read from maps. Each moves the front within 700 m of it. A date without an hour counts as 20:00.
+
+On later turns the map page shows units at the goals of their orders, kept on their own side of the front. That is worked out, not recorded.
 
 ### A formation
 

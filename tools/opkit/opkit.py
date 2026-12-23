@@ -7,7 +7,8 @@ r"""opkit - makes a Graviteam Tactics operation from one operation file (operati
                                                   roads and rivers from GeoPackage or GeoJSON; crossings are worked out
   opkit.py check   <operation.json | x.campack2>  the engine's and the placement rules
   opkit.py preview <operation.json> [-o map.png] [--turn N]
-  opkit.py view    <operation.json> [-o map.html]    a map page: zoom, step through the turns, click a unit for its details
+  opkit.py fronts  <operation.json> gains.json [lines.csv]    the front of every turn from dated gains and dated front lines
+  opkit.py view    <operation.json> [more ...] [-o map.html]    a map page: zoom, step through the turns, click a unit for its details
   opkit.py sheet   <operation.json> [-o units.html]  every unit with its place, evidence, recorded size and what the pack holds
   opkit.py build   <operation.json> [-o folder]   <id>_GER.campack2 and <id>_RUS.campack2, checked; writes nothing on an error
   opkit.py selftest <packs folder>                reading and writing finished packs gives back the same bytes
@@ -15,7 +16,7 @@ r"""opkit - makes a Graviteam Tactics operation from one operation file (operati
 The format of operation.json is in README.md. `packs` there names the folder of finished .campack2 files that formations
 are cloned from. Nothing here writes into the game folder.
 """
-import argparse, collections, datetime, glob, html, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
+import argparse, collections, csv, datetime, glob, html, itertools, json, math, os, re, sqlite3, statistics, struct, sys, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gtpack as P
@@ -123,6 +124,24 @@ class Op:
         if isinstance(lines, str):
             lines = json.load(open(os.path.join(self.dir, lines), encoding='utf-8'))
         self.lines = lines
+        # the front of each turn: worked out by `fronts` (fronts.json beside this file), else given in front_by_turn, else as at the start
+        self.fronts = {1: dict(front=[self.front], ground=[self.ground], news=[])}
+        extra = os.path.join(self.dir, 'fronts.json')
+        if os.path.exists(extra):
+            self.fronts.update({int(t): v for t, v in json.load(open(extra, encoding='utf-8')).items()})
+        else:
+            for t, l in d.get('front_by_turn', {}).items():
+                l = [l] if isinstance(l[0][0], (int, float)) else l
+                n = len(self.front)
+                same = len(l) == 1 and self.ground[:n] == self.front    # the ground is the front closed round the map edge
+                self.fronts[int(t)] = dict(front=l, ground=[l[0] + self.ground[n:]] if same else None, news=[])
+
+    def front_on(self, t):
+        return self.fronts[max(k for k in self.fronts if k <= t)]
+
+    def side_on(self, t, x, y):
+        ground = self.front_on(t)['ground'] or [self.ground]
+        return 'GER' if sum(inside(r, x, y) for r in ground) % 2 else 'USSR'
 
     def _metres(self, v):
         """turn every {"lat": .., "lon": ..} into metres, in place"""
@@ -846,14 +865,13 @@ class Script:
 
     def draw(self, t, say):
         op, out = self.op, []
-        line = op.d.get('front_by_turn', {}).get(str(t), op.front)
-        for s, off in (('GER', -90), ('USSR', 90)):
+        for line, s, off in ((l, s, o) for l in op.front_on(t)['front'] for s, o in (('GER', -90), ('USSR', 90))):
             side = []
             for a, b in zip(line, line[1:]):
                 L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
                 nx, ny = -(b[1] - a[1]) / L, (b[0] - a[0]) / L
                 mid = ((a[0] + b[0]) / 2 + nx * 150, (a[1] + b[1]) / 2 + ny * 150)
-                k = off if op.side_at(*mid) == 'USSR' else -off
+                k = off if op.side_on(t, *mid) == 'USSR' else -off
                 side += [(a[0] + nx * k, a[1] + ny * k), (b[0] + nx * k, b[1] + ny * k)]
             clamp = lambda p: (min(max(p[0], 0), op.W), min(max(p[1], 0), op.H))
             out += self.stroke([clamp(p) for p in side], self.COL[s])
@@ -1532,7 +1550,57 @@ def contents(plats):
 
 
 def cmd_view(a):
-    op = Op(a.file)
+    data = [battle(p) for p in a.file]
+    first = Op(a.file[0])
+    page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'view.html'), encoding='utf-8').read()
+    out = a.out or os.path.join(first.dir, f'{first.id}_map.html')
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(page.replace('/*DATA*/', json.dumps(data, ensure_ascii=False).replace('<', '\\u003c')))
+    print('wrote', out)
+
+
+def walk(op, spots):
+    """where the map page shows each unit on every turn: its start, then the goals of its orders, but never on enemy ground;
+    headquarters keep 1.5 km from the front. spots: {(formation, 'hq' | 'group', number): (x, y, turn of arrival)}"""
+    grid = [(x * 256.0 + 128, y * 256.0 + 128) for x in range(int(op.W // 256)) for y in range(int(op.H // 256))]
+    out, size = {k: [] for k in spots}, {f['id']: max(1, len(f['groups'])) for f in op.forms}
+    own, dist = {}, {}
+    for t in range(1, op.turns + 1):
+        st = op.front_on(t)
+        key = id(st)
+        lines = [thin(l, 60) for l in st['front']]
+        taken = []
+        for (fid, what, k), (x, y, come) in spots.items():
+            side = op.by[fid]['side']
+            p = (x, y)
+            if t < come:
+                out[fid, what, k].append(None)
+                continue
+            goal = next(((o[2], o[3]) for u in range(t - 1, 0, -1) for o in reversed(op.orders.get(u, [])) if o[1] == fid), None)
+            if goal and what == 'group':
+                a = k / size[fid] * 2 * math.pi + .6
+                r = 330 if size[fid] > 1 else 0
+                p = (min(max(goal[0] + math.cos(a) * r, 150), op.W - 150), min(max(goal[1] + math.sin(a) * r, 150), op.H - 150))
+            elif what == 'hq' and out[fid, what, k] and out[fid, what, k][-1]:
+                p = out[fid, what, k][-1]
+            back = 1500 if what == 'hq' else 250
+            if t > 1 and (op.side_on(t, *p) != side or what == 'hq' and min(line_dist(p, l) for l in lines) < 1000):
+                if (key, side) not in own:
+                    own[key, side] = [q for q in grid if op.side_on(t, *q) == side]
+                for q in sorted(own[key, side], key=lambda q: math.dist(p, q)):
+                    if (key, q) not in dist:
+                        dist[key, q] = min(line_dist(q, l) for l in lines)
+                    if dist[key, q] >= back and all(math.dist(q, z) > 380 for z in taken):
+                        p = q
+                        break
+            taken.append(p)
+            out[fid, what, k].append([round(p[0]), round(p[1])])
+    return out
+
+
+def battle(path):
+    """what the map page shows of one operation"""
+    op = Op(path)
     b = Build(op)
     g, txt = b.g, Texts(op)
     plat = {q.name: q for q, _ in b.act}
@@ -1547,8 +1615,9 @@ def cmd_view(a):
         if not j or 'node' not in j:
             return None
         n = g.nodes[j['node']]
-        return dict(at=[n['mx'], n['my']], sq=[n['x'], n['y']], where=txt.where(n['mx'], n['my'], 0), ev=ev, turn=j['turn'], shift=round(j['shift']),
+        return dict(at=[n['mx'], n['my']], sq=[n['x'], n['y']], where=txt.where(n['mx'], n['my'], 0), ev=ev, path=path[fid, what, k], turn=j['turn'], shift=round(j['shift']),
                     km=round(line_dist((n['mx'], n['my']), op.front) / 1000, 1) if j['turn'] == 1 else None)
+    path = walk(op, {i: (g.nodes[j['node']]['mx'], g.nodes[j['node']]['my'], j['turn']) for i, j in spot.items() if 'node' in j})
     forms = []
     for f in op.forms:
         mem = [p for p in b.made[f['id']]['members'] if not is_group(p)]
@@ -1567,18 +1636,161 @@ def cmd_view(a):
     text = op.d.get('text', {})
     clock = lambda t: f'{op.clock(t).day} {MONTH[op.clock(t).month][0]}, {op.clock(t):%H:%M}'
     briefs = {t: {s: two(h)[0] for s, h in v.items() if h} for t, v in text.get('briefings', {}).items()}
-    data = dict(title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
-                clocks=[clock(t) for t in range(1, op.turns + 1)], ground=op.ground, front=op.front, fronts=op.d.get('front_by_turn', {}),
+    return dict(key=op.id.replace('_', '-').lower(), title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
+                clocks=[clock(t) for t in range(1, op.turns + 1)], ground=op.ground, front=op.front, fronts={t: v for t, v in op.fronts.items() if t > 1 or v['news']},
                 lines={k: v for k, v in op.lines.items() if k != 'crossing'}, nodes=[[n['mx'], n['my']] for n in g.nodes],
                 places=[dict(name=two(p['name'])[0], at=p['at'], value=p.get('value', 0)) for p in op.places],
                 defences=[dict(side=w['side'], line=w['line']) for w in op.d.get('defences', [])], forms=forms, orders=op.orders,
                 goals={f'{t}:{o[2]}:{o[3]}': txt.where(o[2], o[3], 0) for t, v in op.orders.items() for o in v}, briefs=briefs,
                 open=[t for _, t in check_op(op, g, b.jobs) + [('note', n) for n in b.notes]])
-    page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'view.html'), encoding='utf-8').read()
-    out = a.out or os.path.join(op.dir, f'{op.id}_map.html')
+
+
+def contour(f, W, H):
+    """closed outlines of the cells above one half; f[row][col] counts from the south-west corner; the map border is followed exactly"""
+    nr, nc, c = len(f), len(f[0]), W / len(f[0])
+    g = lambda r, k: f[r][k] if 0 <= r < nr and 0 <= k < nc else 0.0
+    out = lambda r, k: not (0 <= r < nr and 0 <= k < nc)
+    nxt = {}
+
+    def pt(a, b):
+        (r1, k1), (r2, k2) = a, b
+        t = (0.5 - g(*a)) / (g(*b) - g(*a))
+        if out(*a) or out(*b):
+            t = 0.5
+        return (min(max((k1 + (k2 - k1) * t + .5) * c, 0), W), min(max((r1 + (r2 - r1) * t + .5) * c, 0), H))
+    for r in range(-1, nr):
+        for k in range(-1, nc):
+            q = [(r, k), (r, k + 1), (r + 1, k + 1), (r + 1, k)]
+            on = [g(*x) > 0.5 for x in q]
+            cuts = [(i, on[i]) for i in range(4) if on[i] != on[(i + 1) % 4]]
+            # walk with the held ground on the left: leave through an edge that goes from held to free
+            for i, held in cuts:
+                if held:
+                    j = next(m for m, h in ((n % 4, on[n % 4]) for n in range(i + 3, i, -1)) if not h and (m, False) in cuts)
+                    nxt[(q[i], q[(i + 1) % 4])] = (q[(j + 1) % 4], q[j])
+    rings = []
+    while nxt:
+        e, n = nxt.popitem()
+        ring = [e]
+        while n in nxt:
+            ring.append(n)
+            n = nxt.pop(n)
+        rings.append([pt(*x) for x in ring])
+    return rings
+
+
+def smooth(own, times=2):
+    for _ in range(times):
+        for turn in (0, 1):
+            own = [[(r[max(k - 1, 0)] + 2 * r[k] + r[min(k + 1, len(r) - 1)]) / 4 for k in range(len(r))] for r in own]
+            own = [list(x) for x in zip(*own)]
+    return own
+
+
+def cmd_fronts(a):
+    """the front at the start of every turn: the first one, moved by dated gains and by dated front lines from maps"""
+    op = Op(a.file)
+    c = 128.0
+    nc, nr = int(op.W / c), int(op.H / c)
+    mid = [[((k + .5) * c, (r + .5) * c) for k in range(nc)] for r in range(nr)]
+    own = [[1.0 if inside(op.ground, *p) else 0.0 for p in row] for row in mid]
+    news = []
+
+    def when(v):
+        day, _, hour = v.partition(' ')
+        m = re.match(r'(\d\d?):(\d\d)', hour)
+        h = m.groups() if m else ({'morning': 8, 'noon': 12, 'day': 14}.get(hour, 20), 0)      # a map without an hour shows the evening
+        return datetime.datetime.strptime(day, '%Y-%m-%d') + datetime.timedelta(hours=int(h[0]), minutes=int(h[1]))
+    for path in a.files:
+        if path.lower().endswith('.json'):
+            for e in json.load(open(path, encoding='utf-8')):
+                if e['side'] not in SIDES:
+                    raise OpError(f'{path}: side must be GER or USSR: {e}')
+                at = op.metres(e['at']['lat'], e['at']['lon']) if isinstance(e['at'], dict) else e['at']
+                news.append((when(e['time']), 'gain', e['side'], at, float(e.get('radius', 450)), e.get('name', ''), e.get('source', '')))
+        else:
+            rows, lines = list(csv.DictReader(open(path, encoding='utf-8-sig'))), collections.defaultdict(list)
+            for r in rows:
+                if 'date' not in r or 'lat_wgs84' not in r:
+                    raise OpError(f'{path}: needs the columns date, part, order, lat_wgs84, lon_wgs84')
+                lines[r['date'], r.get('part', '')].append((int(r['order']), op.metres(float(r['lat_wgs84']), float(r['lon_wgs84'])), r.get('source', '')))
+            for (day, part), pts in lines.items():
+                pts.sort()
+                if len(pts) > 1:
+                    news.append((when(day), 'line', None, [p for _, p, _ in pts], 700.0, 'front line from a map', pts[0][2]))
+    news.sort(key=lambda e: e[0])
+    end = op.clock(op.turns + 1)
+    unused = [e for e in news if not op.start < e[0] < end]
+    result = {}
+    todo = [e for e in news if op.start < e[0] < end]
+
+    def paint(e):
+        _, what, side, at, rad, _, _ = e
+        if what == 'gain':
+            v = 1.0 if side == 'GER' else 0.0
+            far = [(math.dist(p, at), p) for r in range(nr) for k, p in enumerate(mid[r]) if own[r][k] == v]
+            _, home = min(far, default=(0, at))                # a gain joins the nearest ground of its own side
+            for r in range(nr):
+                for k, p in enumerate(mid[r]):
+                    if seg_dist(p, at, home) < rad:
+                        own[r][k] = v
+            # nobody holds a pocket a few hundred metres wide between two break-ins: close it near the gain
+            disc = [(y, x) for y in range(-6, 7) for x in range(-6, 7) if y * y + x * x <= 36]
+            near = [(r, k) for r in range(nr) for k in range(nc) if math.dist(mid[r][k], at) < 3300]
+            grown = {q for q in near if any(0 <= q[0] + y < nr and 0 <= q[1] + x < nc and own[q[0] + y][q[1] + x] == v for y, x in disc)}
+            for r, k in near:
+                if math.dist(mid[r][k], at) < 2500 and all((r + y, k + x) in grown or not (0 <= r + y < nr and 0 <= k + x < nc) for y, x in disc):
+                    own[r][k] = v
+            return
+        near = []                                               # a measured line: which of its sides is German is read from the ground so far
+        for r in range(nr):
+            for k, p in enumerate(mid[r]):
+                d, i = min((seg_dist(p, u, w), i) for i, (u, w) in enumerate(zip(at, at[1:])))
+                if d < rad:
+                    u, w = at[i], at[i + 1]
+                    t = ((p[0] - u[0]) * (w[0] - u[0]) + (p[1] - u[1]) * (w[1] - u[1])) / ((math.dist(u, w) or 1) ** 2)
+                    if (i > 0 or t > 0) and (i < len(at) - 2 or t < 1):
+                        near.append((r, k, (w[0] - u[0]) * (p[1] - u[1]) - (w[1] - u[1]) * (p[0] - u[0]) > 0))
+        left = sum(1 if own[r][k] > .5 else -1 for r, k, s_ in near if s_) - sum(1 if own[r][k] > .5 else -1 for r, k, s_ in near if not s_)
+        for r, k, s_ in near:
+            own[r][k] = float(s_ == (left > 0))
+    clock = lambda x: f'{x.day} {MONTH[x.month][0]}, {x:%H:%M}'
+    changed = False
+    for t in range(1, op.turns + 1):
+        said = [dict(time=clock(e[0]), side=e[2] or '', name=e[5], source=e[6]) for e in todo if op.clock(t) <= e[0] < op.clock(t + 1)]
+        said = [n for i, n in enumerate(said) if n not in said[:i]]
+        if t == 1 or not changed:
+            front, ground = [op.front], [op.ground]
+        else:
+            ground = [[[round(x), round(y)] for x, y in r] for r in contour(smooth(own), op.W, op.H)]
+            size = lambda r: abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(r, r[1:] + r[:1]))) / 2
+            ground = [r for r in ground if size(r) > 250000]
+            front = []
+            edge = lambda p, q: any(p[i] == q[i] and p[i] in (0, m) for i, m in ((0, round(op.W)), (1, round(op.H))))
+            for r in ground:
+                cut_at = next((i for i in range(len(r)) if edge(r[i - 1], r[i])), None)
+                r2 = r[cut_at:] + r[:cut_at] if cut_at is not None else r + r[:1]
+                part = [r2[0]]
+                for p, q in zip(r2, r2[1:]):
+                    if edge(p, q):
+                        if len(part) > 1:
+                            front.append(thin(part, 30))
+                        part = [q]
+                    else:
+                        part.append(q)
+                if len(part) > 1:
+                    front.append(thin(part, 30))
+            front = [l for l in front if sum(math.dist(p, q) for p, q in zip(l, l[1:])) > 400]
+            ground = [thin(r + r[:1], 30) for r in ground]
+        result[t] = dict(front=front, ground=ground, news=said)
+        for e in todo:
+            if op.clock(t) <= e[0] < op.clock(t + 1):
+                paint(e)
+                changed = True
+    out = os.path.join(op.dir, 'fronts.json')
     with open(out, 'w', encoding='utf-8') as fh:
-        fh.write(page.replace('/*DATA*/', json.dumps(data, ensure_ascii=False).replace('<', '\\u003c')))
-    print('wrote', out)
+        json.dump(result, fh, ensure_ascii=False)
+    print(f'{out}: {op.turns} turns, {len(todo)} dated changes used, {len(unused)} outside the time of the operation')
 
 
 def cmd_sheet(a):
@@ -1708,7 +1920,8 @@ def main():
     s.add_argument('--turns', type=int, required=True); s.add_argument('--chapter'); s.add_argument('--polygon')
     s = sub.add_parser('lines'); s.add_argument('file'); s.add_argument('layers', nargs='+')
     s = sub.add_parser('sheet'); s.add_argument('file'); s.add_argument('-o', '--out')
-    s = sub.add_parser('view'); s.add_argument('file'); s.add_argument('-o', '--out')
+    s = sub.add_parser('fronts'); s.add_argument('file'); s.add_argument('files', nargs='+')
+    s = sub.add_parser('view'); s.add_argument('file', nargs='+'); s.add_argument('-o', '--out')
     s = sub.add_parser('templates'); s.add_argument('packs'); s.add_argument('text', nargs='?')
     s = sub.add_parser('check'); s.add_argument('file')
     s = sub.add_parser('preview'); s.add_argument('file'); s.add_argument('-o', '--out'); s.add_argument('--turn', type=int, default=1)

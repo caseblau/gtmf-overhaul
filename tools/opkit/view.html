@@ -1,5 +1,6 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operation map</title>
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle maps</title>
+<meta name="claude:search" content="Interactive map of a Second World War battle for a strategy game. Choose a battle, step through its turns, zoom and drag, and click a unit to see its strength, equipment, orders and how well its position is known. Also called an operation map or order of battle map.">
 <style>
 :root{--ger:#24508f;--sov:#b1261c;--ink:#23211b;--dim:#6b665a;--line:#d6d0c0;--paper:#f6f3ea;--card:#fffdf7}
 *{box-sizing:border-box}
@@ -22,7 +23,7 @@ label{display:inline-flex;gap:5px;align-items:center;margin-right:12px;cursor:po
 .zoom button{width:38px;height:38px;padding:0;font-size:19px}
 .zoom .all{font-size:13px}
 .layers{position:absolute;left:12px;bottom:12px;background:#fffdf7ee;border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:14px;max-width:calc(100% - 80px)}
-aside{overflow:auto;padding:14px 16px;border-left:1px solid var(--line);background:var(--card)}
+aside{overflow:auto;overflow-wrap:anywhere;padding:14px 16px;border-left:1px solid var(--line);background:var(--card)}
 aside p{margin:4px 0}
 .dim{color:var(--dim)}
 dl{display:grid;grid-template-columns:105px 1fr;gap:4px 10px;margin:10px 0}
@@ -31,6 +32,7 @@ dt{color:var(--dim)}dd{margin:0}
 .unit:hover{background:#efeadb}
 .unit span{display:block}.unit span:last-child{color:var(--dim);font-size:13.5px;line-height:1.3}
 .GER{color:var(--ger)}.USSR{color:var(--sov)}
+#which{font:inherit;font-weight:600;font-size:17px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:100%}
 #find{font:inherit;width:100%;padding:6px 9px;border:1px solid var(--line);border-radius:6px;margin:8px 0;background:#fff}
 ul{padding-left:18px;margin:6px 0}
 details{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
@@ -39,7 +41,7 @@ summary{cursor:pointer;font-weight:600}
 g.u{cursor:pointer}
 @media(max-width:820px){.turn{flex-wrap:wrap}.turn output{order:9;width:100%}body{grid-template:auto 55vh auto / 1fr;height:auto}aside{border-left:0;border-top:1px solid var(--line)}}
 </style></head><body>
-<header><h1 id="title"></h1>
+<header><h1 id="title"></h1><select id="which" aria-label="Battle" hidden></select>
 <div class="turn"><button id="prev" aria-label="Previous turn">◀</button><input id="turn" type="range" min="1" value="1" aria-label="Turn"><button id="next" aria-label="Next turn">▶</button><output id="clock"></output></div>
 </header>
 <div id="map"><svg id="svg" role="img" aria-label="Operation map"><g id="ground"></g><g id="over"></g></svg>
@@ -48,24 +50,17 @@ g.u{cursor:pointer}
 <aside id="side" aria-live="polite"></aside>
 <script id="data" type="application/json">/*DATA*/</script>
 <script>
-const D=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),NS='http://www.w3.org/2000/svg';
+const ALL=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),NS='http://www.w3.org/2000/svg';
 const svg=$('svg'),COL={GER:'#24508f',USSR:'#b1261c'},SIDE={GER:'German',USSR:'Soviet'},EV={R:'recorded point',V:'recorded village or sector',E:'estimate'};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const by=Object.fromEntries(D.forms.map(f=>[f.id,f]));
-let turn=1,sel=null,v={x:0,y:0,w:D.W,h:D.H};
+let D=ALL[0],by={},turn=1,sel=null,v={x:0,y:0,w:D.W,h:D.H};
+const state=t=>{const k=Object.keys(D.fronts).map(Number).filter(k=>k<=t).sort((a,b)=>b-a)[0];return{from:k||1,...(D.fronts[k]||{front:[D.front],ground:[D.ground],news:[]})}};
 const Y=y=>D.H-y,P=l=>l.map((p,i)=>(i?'L':'M')+p[0]+' '+Y(p[1])).join('');
-// where a unit stands on a turn: its start place, then the goals of the orders it has carried out
+// where a unit stands on a turn (worked out by opkit): its start place, then the goals of its orders, kept on its own side of the front
 function units(t){
   const out=[];
-  for(const f of D.forms){
-    const g=f.groups.filter(b=>b.turn<=t); let goal=null;
-    for(let u=1;u<t;u++)for(const o of D.orders[u]||[])if(o[1]===f.id)goal=[o[2],o[3]];
-    if(f.hq&&f.hq.turn<=t)out.push({f,hq:1,x:f.hq.at[0],y:f.hq.at[1],ev:f.hq.ev});
-    const mx=g.reduce((s,b)=>s+b.at[0],0)/g.length,my=g.reduce((s,b)=>s+b.at[1],0)/g.length;
-    g.forEach((b,k)=>{let x=b.at[0],y=b.at[1];
-      if(goal){const a=g.length>1?k/g.length*2*Math.PI+.6:0,r=g.length>1?330:0;x=goal[0]+Math.cos(a)*r;y=goal[1]+Math.sin(a)*r}
-      out.push({f,b,k,x,y,ev:b.ev,moved:!!goal})});
-  }
+  for(const f of D.forms)for(const [hq,list] of [[1,f.hq?[f.hq]:[]],[0,f.groups]])list.forEach((b,k)=>{const p=b.path[t-1];
+    if(p)out.push({f,b,k,hq,x:p[0],y:p[1],ev:b.ev,moved:p[0]!==b.at[0]||p[1]!==b.at[1]})});
   for(let n=0;n<14;n++){let hit=0;for(let i=0;i<out.length;i++)for(let j=0;j<i;j++){const a=out[i],b=out[j];if(!a.moved&&!b.moved)continue;
     let dx=a.x-b.x,dy=a.y-b.y,d=Math.hypot(dx,dy);if(d>=400)continue;if(d<1){dx=1;dy=.3;d=1.04}
     const s=(400-d)/d*(a.moved&&b.moved?.5:1);if(a.moved){a.x+=dx*s;a.y+=dy*s}if(b.moved){b.x-=dx*s;b.y-=dy*s}hit=1}if(!hit)break}
@@ -73,7 +68,7 @@ function units(t){
   return out;
 }
 function ground(){
-  const L=$('l_line').checked;let s=`<rect width="${D.W}" height="${D.H}" fill="#f7e6e0"/><path d="${P(D.ground)}Z" fill="#dee6f0"/>`;
+  const L=$('l_line').checked;let s=`<rect width="${D.W}" height="${D.H}" fill="#f7e6e0"/><path d="${(state(turn).ground||[D.ground]).map(r=>P(r)+'Z').join('')}" fill="#dee6f0" fill-rule="evenodd"/>`;
   if(L)s+=(D.lines.woods||[]).map(l=>`<path d="${P(l)}Z" fill="#6f9a5a" fill-opacity=".3"/>`).join('');
   let g='';for(let k=0;k<=D.W/1024;k++)g+=`M${k*1024} 0V${D.H}`;for(let k=0;k<=D.H/1024;k++)g+=`M0 ${k*1024}H${D.W}`;
   s+=`<path d="${g}" stroke="#8a836f" stroke-opacity=".28" fill="none" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
@@ -85,8 +80,8 @@ function ground(){
 }
 function over(){
   const box=svg.getBoundingClientRect(),k=Math.max(v.w/box.width,v.h/box.height)||1,z=Math.min(1.5,Math.max(.62,16/k*.62+.38)),q=k*z;   // metres in a pixel, symbol scale
-  let s='';const known=turn===1||D.fronts[turn],front=D.fronts[turn]||D.front;
-  s+=`<path d="${P(front)}" fill="none" stroke="#1d1b16" stroke-width="${known?3.5:2}" ${known?'':'stroke-dasharray="9 7"'} stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  let s='';const st=state(turn),known=st.from===turn;
+  s+=`<path d="${st.front.map(P).join('')}" fill="none" stroke="#1d1b16" stroke-width="${known?3.5:2}" ${known?'':'stroke-dasharray="9 7"'} stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   const U=units(turn),boxes=[],names=$('l_name').checked,text=[];
   const put=(x,y,t,size,c,w,spots,force,op)=>{const tw=[...t].length*size*.56*k,th=size*1.2*k;let best=null,bs=1e18;
     for(const [ax,ay] of spots){const b=[x+ax-tw/2,y+ay-th/2,x+ax+tw/2,y+ay+th/2];let h=0;for(const o of boxes)h+=Math.max(0,Math.min(b[2],o[2])-Math.max(b[0],o[0]))*Math.max(0,Math.min(b[3],o[3])-Math.max(b[1],o[1]));if(h<bs){bs=h;best=b}if(!h)break}
@@ -104,7 +99,7 @@ function over(){
     put(x,y,p.name,p.value?15:13,'#3a3222',p.value?700:500,[[0,-17*k],[0,17*k],[46*k,0],[-46*k,0]],p.value,1)}
   for(const u of show){const w=12*q,h=8*q,c=COL[u.f.side],x=u.x,y=Y(u.y),fill=u.hq?'#fff':c,ink=u.hq?c:'#fff',on=sel===u.f.id,o=sel&&!on?.3:1,sw=1.7*q;
     let m=u.f.kind==='tank'?`<ellipse cx="${x}" cy="${y}" rx="${w*.58}" ry="${h*.5}" fill="none" stroke="${ink}" stroke-width="${sw}"/>`:u.f.kind==='artillery'?`<circle cx="${x}" cy="${y}" r="${h*.4}" fill="${ink}"/>`:`<path d="M${x-w} ${y-h}L${x+w} ${y+h}M${x-w} ${y+h}L${x+w} ${y-h}" stroke="${ink}" stroke-width="${sw}"/>`;
-    s+=`<g class="u" data-id="${esc(u.f.id)}" opacity="${o}">${u.hq?`<path d="M${x-w} ${y}V${y+h*2.1}" stroke="${c}" stroke-width="${sw}"/>`:''}<rect x="${x-w}" y="${y-h}" width="${2*w}" height="${2*h}" fill="${fill}" stroke="${on?'#e0a100':u.hq?c:'#fff'}" stroke-width="${on?3*q:u.hq?sw:1*q}"/>${m}${$('l_est').checked&&u.ev!=='R'&&u.ev!=='V'?`<circle cx="${x+w}" cy="${y-h}" r="${6*q}" fill="#e0a100"/><text x="${x+w}" y="${y-h}" font-size="${10*q}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#23211b">?</text>`:''}<title>${esc(u.f.name)}${u.hq?', headquarters':', battle group '+(u.k+1)}</title></g>`;
+    s+=`<g class="u" data-id="${esc(u.f.id)}" opacity="${o}">${u.hq?`<path d="M${x-w} ${y}V${y+h*2.1}" stroke="${c}" stroke-width="${sw}"/>`:''}<rect x="${x-w}" y="${y-h}" width="${2*w}" height="${2*h}" fill="${fill}" stroke="${on?'#e0a100':u.hq?c:'#fff'}" stroke-width="${on?3*q:u.hq?sw:1*q}"/>${m}${$('l_est').checked&&(u.moved||u.ev!=='R'&&u.ev!=='V')?`<circle cx="${x+w}" cy="${y-h}" r="${6*q}" fill="#e0a100"/><text x="${x+w}" y="${y-h}" font-size="${10*q}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#23211b">?</text>`:''}<title>${esc(u.f.name)}${u.hq?', headquarters':', battle group '+(u.k+1)}</title></g>`;
     if(names)put(x,y,u.f.short,12,c,600,[[0,h+(u.hq?14:9)*k],[0,-h-9*k],[w+(u.f.short.length*3.6+5)*k,0],[-w-(u.f.short.length*3.6+5)*k,0]],on||k<11,o)}
   $('over').innerHTML=s+text.join('');
 }
@@ -123,7 +118,8 @@ function side(){
   const br=D.briefs[turn]||{};
   $('side').innerHTML=`<h2>${esc(D.title)}</h2><p class="dim">Click a unit to see its strength, equipment and orders.</p>
   <h3>What happens this turn</h3>${list((D.orders[turn]||[]).map(o=>`<span class="${by[o[1]].side}">${esc(by[o[1]].name)}</span>: ${o[0]} towards ${esc(D.goals[turn+':'+o[2]+':'+o[3]])}`))||'<p>No major attacks.</p>'}
-  ${turn>1?`<p class="dim">Units stand where their orders have taken them.${D.fronts[turn]?'':' The dashed line is the front at the start.'}</p>`:''}
+  ${turn>1?`<p class="dim">Units stand where their orders and the front have taken them, worked out from the orders, not recorded.${state(turn).from===turn?'':` The dashed line is the front of turn ${state(turn).from}.`}</p>`:''}
+  ${(n=>n.length?`<h3>Ground taken this turn</h3>${list(n.map(x=>`${esc(x.time)}: ${x.side?`<span class="${x.side}">${SIDE[x.side]}</span>, `:''}${esc(x.name)}${x.source?`<br><span class="dim">${esc(x.source)}</span>`:''}`))}`:'')((D.fronts[turn]||{news:[]}).news)}
   ${['USSR','GER'].filter(s=>br[s]).map(s=>`<details><summary>${SIDE[s]} briefing</summary><p class="brief">${esc(br[s])}</p></details>`).join('')}
   <details ${D.open.length?'':'hidden'}><summary>Still open: ${D.open.length}</summary>${list(D.open.map(esc))}</details>
   <h3>Units</h3><input id="find" type="search" placeholder="Find a unit" aria-label="Find a unit"><div id="rows"></div>`;
@@ -132,7 +128,7 @@ function side(){
 }
 function view(){svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);over()}
 function pick(id){sel=id;over();side();$('side').scrollTop=0}
-function go(t){turn=Math.min(Math.max(t,1),D.turns);$('turn').value=turn;$('clock').textContent=`Turn ${turn} of ${D.turns}: ${D.clocks[turn-1]}`;over();side()}
+function go(t){turn=Math.min(Math.max(t,1),D.turns);$('turn').value=turn;ground();$('clock').textContent=`Turn ${turn} of ${D.turns}: ${D.clocks[turn-1]}`;over();side()}
 function zoom(f,cx=v.x+v.w/2,cy=v.y+v.h/2){const w=Math.min(Math.max(v.w*f,1500),D.W*1.3);f=w/v.w;v={x:cx-(cx-v.x)*f,y:cy-(cy-v.y)*f,w,h:v.h*f};view()}
 function fit(){v={x:-150,y:-150,w:D.W+300,h:D.H*1.07+300};view()}
 const at=e=>{const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());return[p.x,p.y]};
@@ -149,7 +145,9 @@ $('side').addEventListener('click',e=>{const b=e.target.closest('.unit');if(b)pi
 $('in').onclick=()=>zoom(1/1.5);$('out').onclick=()=>zoom(1.5);$('fit').onclick=fit;
 $('prev').onclick=()=>go(turn-1);$('next').onclick=()=>go(turn+1);$('turn').oninput=e=>go(+e.target.value);
 for(const i of ['l_hq','l_arrow','l_name','l_est'])$(i).onchange=over;for(const i of ['l_line','l_node'])$(i).onchange=ground;
-addEventListener('keydown',e=>{if(e.target.matches('input'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape')pick(null)});
+addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowRight')go(turn+1);if(e.key==='ArrowLeft')go(turn-1);if(e.key==='Escape')pick(null)});
 new ResizeObserver(()=>over()).observe(M);
-document.title=D.title;$('title').textContent=D.title;$('turn').max=D.turns;ground();fit();go(1);
+function load(){const k=location.hash.slice(1);D=ALL.find(b=>b.key===k)||ALL[0];by=Object.fromEntries(D.forms.map(f=>[f.id,f]));sel=null;turn=1;$('which').value=D.key;$('turn').max=D.turns;document.title=ALL.length>1?'Battle maps':D.title;$('title').textContent=D.title;fit();go(1)}
+$('title').hidden=!($('which').hidden=ALL.length<2);$('which').innerHTML=ALL.map(b=>`<option value="${esc(b.key)}">${esc(b.title)}</option>`).join('');
+$('which').onchange=e=>{location.hash=e.target.value};addEventListener('hashchange',load);load();
 </script></body></html>
