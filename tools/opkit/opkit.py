@@ -5,6 +5,8 @@ r"""opkit - makes a Graviteam Tactics operation from one operation file (operati
   opkit.py templates <packs folder> [text]        formations that can be cloned, with their make-up
   opkit.py lines   <operation.json> road=FILE[:LAYER[:FIELD=VALUE,VALUE]] river=... rail=... woods=...
                                                   roads and rivers from GeoPackage or GeoJSON; crossings are worked out
+  opkit.py ground  <ground.json> water=FILE[:LAYER[:FIELD=VALUE,VALUE]] marsh=... woods=... building=...
+                                                  ponds, marsh, thick woods and buildings for the placement checks
   opkit.py check   <operation.json | x.campack2>  the engine's and the placement rules
   opkit.py preview <operation.json> [-o map.png] [--turn N]
   opkit.py fronts  <operation.json> gains.json [lines.csv]    the front of every turn from dated gains and dated front lines
@@ -152,10 +154,21 @@ class Op:
         self.W, self.H = self.cols * SQ, self.rows * SQ
         self.start = datetime.datetime.strptime(d['start'], '%Y-%m-%d %H:%M')
         self.turns, self.hours = int(d['turns']), int(d.get('hours_per_turn', 4))
+        self.frozen = self.start.month in (12, 1, 2)       # marsh and ponds carry
         self.front, self.ground = d['front'], d['german_ground']
         self.places = d.get('places', [])
         self.forms = d['formations']
         self.fours = None
+        # ponds, marsh, thick woods and buildings, made by `ground`: map.ground, or ground.json beside the operation or one folder up
+        self.land = {}
+        for q in ([os.path.join(self.dir, d['map']['ground'])] if d['map'].get('ground') else
+                  [os.path.join(self.dir, 'ground.json'), os.path.join(self.dir, '..', 'ground.json')]):
+            if os.path.exists(q):
+                raw = json.load(open(q, encoding='utf-8'))
+                box = lambda rings: (min(v[0] for v in rings[0]), min(v[1] for v in rings[0]), max(v[0] for v in rings[0]), max(v[1] for v in rings[0]))
+                self.land = {k: [(box(a), a) for a in raw.get(k, [])] for k in ('water', 'marsh', 'woods')}
+                self.land['building'] = raw.get('building', [])
+                break
         self.by = {}
         for f in self.forms:
             if f['id'] in self.by:
@@ -210,6 +223,16 @@ class Op:
                 rest = [rest[(k * room + i) % len(rest)] for i in range(room)]
             out.append(fixed + own + rest)
         return out
+
+    def on(self, kind, x, y):
+        """0 outside; inside an area of this kind of ground the distance to its edge, at least 1"""
+        for (x0, y0, x1, y1), rings in self.land.get(kind, ()):
+            if x0 <= x <= x1 and y0 <= y <= y1 and sum(inside(r_, x, y) for r_ in rings) % 2:
+                return max(1.0, min(line_dist((x, y), r_ + r_[:1]) for r_ in rings))
+        return 0
+
+    def built(self, x, y):
+        return any(abs(b[0] - x) <= b[2] and abs(b[1] - y) <= b[2] and math.hypot(b[0] - x, b[1] - y) <= b[2] for b in self.land.get('building', ()))
 
     def front_on(self, t):
         return self.fronts[max(k for k in self.fronts if k <= t)]
@@ -314,7 +337,7 @@ class Graph:
                     mx, my = x * SQ + 512 + dx, op.H - (y * SQ + 512 + dy)
                     by[x, y].append(len(self.nodes))
                     self.nodes.append(dict(x=x, y=y, dx=dx, dy=dy, edge=int(edge), mx=mx, my=my, side=op.side_at(mx, my),
-                                           flags=0, kp=0, uid=-1, who=None))
+                                           flags=0, kp=0, uid=-1, who=None, wet=not op.frozen and bool(op.on('water', mx, my))))
         self.by = by
         self.links, self.at = [], [[] for _ in self.nodes]
         for i, a in enumerate(self.nodes):
@@ -423,7 +446,7 @@ def place(op, g):
     for i, j in enumerate(jobs):
         late = j['turn'] > 1
         for k, n in enumerate(g.nodes):
-            if n['side'] == j['f']['side'] and (n['edge'] or not late):
+            if n['side'] == j['f']['side'] and (n['edge'] or not late) and not n['wet']:
                 d = math.hypot(n['mx'] - j['at'][0], n['my'] - j['at'][1])
                 pairs.append((late, d, i, k))
     pairs.sort()
@@ -1513,7 +1536,7 @@ def check_op(op, g, jobs):
     """the placement rules, on the operation file"""
     out = []
     err, note = (lambda s: out.append(('error', s))), (lambda s: out.append(('note', s)))
-    cap, unmarked = int(op.d.get('max_shift', 700)), []
+    cap, unmarked, ground = int(op.d.get('max_shift', 700)), [], collections.defaultdict(list)
     for j in jobs:
         f = j['f']
         what = 'headquarters' if j['what'] == 'hq' else f'battle group {j["k"] + 1}'
@@ -1527,6 +1550,27 @@ def check_op(op, g, jobs):
             continue
         if j['shift'] > cap:
             note(f'{f["id"]}: {what} stands {j["shift"]:.0f} m from its position')
+        n = g.nodes[j['node']]
+        ev = (f.get('hq_evidence') if j['what'] == 'hq' else f['groups'][j['k']].get('evidence')) or '?'
+        who = f'{f["id"]} {what} ({ev})'
+        if 0 <= x <= op.W and 0 <= y <= op.H and op.on('water', x, y) and not op.frozen:
+            ground['position given in water (the unit is placed beside it)'].append(who)
+        if op.on('marsh', n['mx'], n['my']) and not op.frozen:
+            ground['in marsh' if f.get('arm') != 'tank' else 'armour in marsh'].append(who) if j['what'] == 'group' or f.get('arm') == 'tank' else ground['headquarters in marsh'].append(who)
+        if op.built(n['mx'], n['my']):
+            ground['on a building'].append(who)
+        if f.get('arm') == 'tank' and op.on('woods', n['mx'], n['my']) > 100:
+            ground['armour more than 100 m inside thick woods'].append(who)
+        if f.get('level') == 'artillery' and j['what'] == 'group' and op.on('woods', n['mx'], n['my']) > 100:
+            ground['guns more than 100 m inside thick woods'].append(who)
+        own = [w['line'] for w in op.d.get('defences', []) if w.get('side') == f['side']]
+        if own and j['turn'] == 1 and j['what'] == 'group':
+            d, l = min((line_dist((n['mx'], n['my']), l), l) for l in own)
+            if d < 500:
+                q = min((p for a, b in zip(l, l[1:]) for p in (a, b)), key=lambda p: math.dist(p, (n['mx'], n['my'])))
+                gap = line_dist(q, op.front) - line_dist((n['mx'], n['my']), op.front)
+                if gap > 150:
+                    ground['in front of its own trench line'].append(f'{who}, {gap:.0f} m')
         if (j['f']['hq_evidence'] if j['what'] == 'hq' and 'hq_evidence' in f else
                 j['f']['groups'][j['k']].get('evidence') if j['what'] == 'group' else None) not in EVIDENCE:
             unmarked.append(f'{f["id"]} {what}')
@@ -1535,6 +1579,37 @@ def check_op(op, g, jobs):
             d = line_dist((n['mx'], n['my']), op.front)
             if d < HQ_BACK[f.get('level', 'regiment')]:
                 note(f'{f["id"]}: headquarters only {d:.0f} m behind the front')
+    for k, v in ground.items():
+        note(f'{k}: {len(v)} units: ' + ', '.join(v[:8]) + (' ...' if len(v) > 8 else ''))
+    wet = sum(1 for n in g.nodes if n['wet'])
+    if wet:
+        note(f'{wet} places lie in a pond or river; units are kept off them')
+    if not op.land:
+        note('no ground.json: units are not checked against water, marsh, woods and buildings (see `opkit.py ground`)')
+    # an attack ordered at a square with no enemy in it, while one stands in the square beside it, starts a fight no neighbour can join
+    start = {}
+    for j in jobs:
+        if 'node' in j:
+            start.setdefault(j['f']['id'], []).append((g.nodes[j['node']]['x'], g.nodes[j['node']]['y'], j['turn']))
+    first = {}
+    for t in sorted(op.orders):
+        for o in op.orders[t]:
+            first.setdefault(o[1], t)
+    beside = []
+    for t in sorted(op.orders):
+        for o in op.orders[t]:
+            if o[0] != 'attack' or o[1] not in op.by or not (0 <= o[2] < op.W and 0 <= o[3] < op.H):
+                continue
+            goal, foe = (int(o[2] // SQ), int((op.H - o[3]) // SQ)), op.by[o[1]]['side']
+            still = [(q[0], q[1]) for i, v in start.items() if op.by[i]['side'] != foe and first.get(i, 99) >= t for q in v if q[2] <= t]
+            moved = any(op.by[i]['side'] != foe and first.get(i, 99) < t for i in start)
+            if goal not in still and any(max(abs(q[0] - goal[0]), abs(q[1] - goal[1])) == 1 for q in still) and (t == 1 or not moved or
+                    not any(u[0] == 'attack' or u[0] == 'move' for v in (op.orders.get(k, []) for k in range(1, t)) for u in v
+                            if u[1] in op.by and op.by[u[1]]['side'] != foe and (int(u[2] // SQ), int((op.H - u[3]) // SQ)) == goal)):
+                beside.append(f'turn {t} {o[1]}')
+    if beside:
+        note(f'{len(beside)} attacks aim at a square with no enemy in it while one stands in the next square; aim at the enemy\'s own square, or no neighbour can join: ' +
+             ', '.join(beside[:8]) + (' ...' if len(beside) > 8 else ''))
     if unmarked:
         note(f'{len(unmarked)} positions without evidence (R recorded, V village or sector, E estimate): ' + ', '.join(unmarked[:6]) +
              (' ...' if len(unmarked) > 6 else ''))
@@ -1874,6 +1949,39 @@ def cut(a, b, c, d):
         t, u = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / den, ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / den
         if 0 <= t <= 1 and 0 <= u <= 1:
             return [round(a[0] + t * rx), round(a[1] + t * ry)]
+
+
+def cmd_ground(a):
+    """ponds and rivers, marsh, thick woods (areas with their clearings) and buildings (centre and radius), in the map's metres"""
+    out = {'water': [], 'marsh': [], 'woods': [], 'building': []}
+    for s_ in a.layers:
+        kind, _, spec = s_.partition('=')
+        if kind not in out:
+            raise OpError(f'{s_}: start with water=, marsh=, woods= or building=')
+        m = re.match(r'(.+?\.(?:gpkg|geojson|json))(?::([^:]*))?(?::(\w+)=(.*))?$', spec, re.I)
+        if m and not m.group(1).lower().endswith('.gpkg'):          # GeoJSON: keep the holes of an area
+            areas = []
+            for f in json.load(open(m.group(1), encoding='utf-8'))['features']:
+                if m.group(4) and str(f['properties'].get(m.group(3))) not in m.group(4).split(','):
+                    continue
+                t, c = f['geometry']['type'], f['geometry']['coordinates']
+                areas += [c] if t == 'Polygon' else c if t == 'MultiPolygon' else []
+        else:
+            areas = [[l] for l in read_layer(spec)]
+        for rings in areas:
+            rings = [[[round(float(v[0]), 1), round(float(v[1]), 1)] for v in r_] for r_ in rings if len(r_) > 3]
+            if not rings:
+                continue
+            if any(abs(v[0]) <= 180 and abs(v[1]) <= 90 for v in rings[0]):
+                raise OpError(f'{spec}: positions must be in the map\'s metres, not degrees')
+            if kind == 'building':
+                xs, ys = [v[0] for v in rings[0]], [v[1] for v in rings[0]]
+                out[kind].append([round(sum(xs) / len(xs)), round(sum(ys) / len(ys)), max(4, round(max(max(xs) - min(xs), max(ys) - min(ys)) / 2))])
+            else:
+                out[kind].append([thin(r_, 4) if len(r_) > 40 else [[round(v[0]), round(v[1])] for v in r_] for r_ in rings])
+    with open(a.file, 'w', encoding='utf-8') as fh:
+        json.dump(out, fh)
+    print(f'{a.file}: ' + ', '.join(f'{len(v)} {k}' for k, v in out.items()))
 
 
 def cmd_lines(a):
@@ -2389,6 +2497,7 @@ def main():
         s.add_argument('--' + k, required=True)
     s.add_argument('--turns', type=int, required=True); s.add_argument('--chapter'); s.add_argument('--polygon')
     s = sub.add_parser('lines'); s.add_argument('file'); s.add_argument('layers', nargs='+')
+    s = sub.add_parser('ground'); s.add_argument('file'); s.add_argument('layers', nargs='+')
     s = sub.add_parser('sheet'); s.add_argument('file'); s.add_argument('-o', '--out')
     s = sub.add_parser('fronts'); s.add_argument('file'); s.add_argument('files', nargs='+')
     s = sub.add_parser('view'); s.add_argument('file', nargs='+'); s.add_argument('-o', '--out')
