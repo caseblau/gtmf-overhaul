@@ -798,8 +798,9 @@ class Build:
         seen, kept = collections.Counter(), set()
         unit = {p.name: o for o, m in self.made.items() for p in m['members']}
 
-        def spare(q, f):
-            """the row of a full battle group to give up: a second observer of a unit, else a scout platoon lent by another unit"""
+        def spare(q, f, asked):
+            """the row of a full battle group to give up: a second observer of a unit, else a scout platoon lent by another unit,
+            for a platoon asked for by hand any observer or scout"""
             riding = collections.Counter(unit.get(r[0][1]) for g, _, _ in groups for r in g.kid('slots').rows
                                          if r[0][1] in plat and unfcc(plat[r[0][1]].get('real_type')) == 'CTRL')
             best = None
@@ -808,12 +809,12 @@ class Build:
                 if p is None or p.name in kept or unfcc(r[1][1]) != 'SCT':
                     continue
                 kind, home = unfcc(p.get('real_type')), unit[p.name]
-                rank = 0 if kind == 'CTRL' and riding[home] > 1 else 1 if kind == 'SCT' and home != f['id'] else None
+                rank = 0 if kind == 'CTRL' and riding[home] > 1 else 1 if kind == 'SCT' and home != f['id'] else 2 if asked else None
                 if rank is not None and (best is None or rank < best[0]):
                     best = (rank, r)
             return best and best[1]
 
-        def ride(q, f, p):
+        def ride(q, f, p, asked=False):
             kind = unfcc(p.get('real_type'))
             rows = q.kid('slots').rows
             r = next((r for r in rows if not r[0][1] and kind in SLOT[unfcc(r[1][1])]), None)
@@ -822,7 +823,7 @@ class Build:
                     r = [None, None]
                     rows.append(r)
                 else:
-                    r = spare(q, f)
+                    r = spare(q, f, asked)
                     if r is None:
                         return False
                     taken.discard(r[0][1])
@@ -839,9 +840,16 @@ class Build:
             seen[f['id']] += 1
             for o in f['groups'][k].get('attach', []):
                 got = free(o, ('SUP', 'SUPM', 'STR', 'UNI')) or free(o, ('CTRL', 'SCT'))
-                if not got:
-                    raise OpError(f'{q.name}: {o} has no platoon left to attach')
-                if not ride(q, f, got[0]):
+                if not got:                                     # all of them stand in the unit's own battle groups: lend the last one of the fullest
+                    lend = [(len(v), v[-1]) for g, h, _ in groups if h['id'] == o for v in
+                            [[r for r in g.kid('slots').rows if r[0][1] in plat and r[0][1] not in kept
+                              and unit[r[0][1]] == o and unfcc(plat[r[0][1]].get('real_type')) in ('SUP', 'SUPM', 'STR', 'UNI')]] if len(v) > 1]
+                    if not lend:
+                        raise OpError(f'{q.name}: {o} has no platoon left to attach')
+                    row = max(lend, key=lambda x: x[0])[1]
+                    got = [plat[row[0][1]]]
+                    row[0] = cell(P.K_STR, '')
+                if not ride(q, f, got[0], True):
                     raise OpError(f'{q.name}: no room for a platoon of {o}, a battle group has at most 8; attach fewer')
         fights = {unit for unit, m in self.made.items() if any(p.name in taken for p in m['members'])}
         for o in self.made:
