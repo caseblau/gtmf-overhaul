@@ -5,6 +5,7 @@ Turns one text file, `operation.json`, into the two operation packs the game loa
 ```
 python3 opkit.py new       <folder> --id 08_08_Name --sw LAT,LON --squares 14,14 --start "1944-08-08 10:00" --turns 21 --packs ../packs --base <pack>
 python3 opkit.py lines     <operation.json> road=FILE[:LAYER[:FIELD=VALUE,VALUE]] river=... rail=... woods=...
+python3 opkit.py view      <operation.json> [-o map.html] a map page: zoom, step through the turns, click a unit
 python3 opkit.py sheet     <operation.json>              every unit: place, evidence, recorded size, what it has in the game
 python3 opkit.py templates <packs folder> [text]        formations that can be cloned
 python3 opkit.py check     <operation.json | x.campack2> rules of the engine and of placement
@@ -40,7 +41,7 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `start`, `turns`, `hours_per_turn` | `"1944-08-08 10:00"`, number of turns, 4 |
 | `weather` | `clear`, `cloudy`, `rain` or `fog`; or a list of turns + 1 values |
 | `front` | front line on the first turn |
-| `front_by_turn` | optional `{"5": [[x, y], ...]}`, for the briefing sketches only |
+| `front_by_turn` | optional `{"5": [[x, y], ...]}`, for the briefing sketches and the map page |
 | `german_ground` | outline of the German-held area on the first turn |
 | `air` | turns on which air support arrives, `{"GER": [2, 5], "USSR": [3]}` |
 | `defences` | trenches and works to compare with the units: `name`, `side`, `date`, `line`. Shown on the preview, not put in the game. An error if not recorded within three days of the start |
@@ -68,7 +69,7 @@ The end-of-turn text says "Historically" followed by the orders, so orders shoul
 | `stand_in` | what is wrong with the template, if it only comes close |
 | `hq_evidence` | as `evidence` |
 | `strength` | four values from 0 to 1 that replace the template's |
-| `vehicles` | `{"rn_rkka_t34_42": 24}`, total with command vehicles |
+| `vehicles` | `{"rn_rkka_t34_42": 24}`, total with command vehicles. Works for guns, mortars and machine guns too, for example `{"rkka_maxim": 14}` |
 | `swap` | `{"old squad": "new squad"}` |
 | `keep`, `drop` | patterns for the template's platoon names |
 | `empty` | `true` for a higher formation that is only a name in the tree |

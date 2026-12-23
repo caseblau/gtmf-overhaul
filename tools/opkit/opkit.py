@@ -7,6 +7,7 @@ r"""opkit - makes a Graviteam Tactics operation from one operation file (operati
                                                   roads and rivers from GeoPackage or GeoJSON; crossings are worked out
   opkit.py check   <operation.json | x.campack2>  the engine's and the placement rules
   opkit.py preview <operation.json> [-o map.png] [--turn N]
+  opkit.py view    <operation.json> [-o map.html]    a map page: zoom, step through the turns, click a unit for its details
   opkit.py sheet   <operation.json> [-o units.html]  every unit with its place, evidence, recorded size and what the pack holds
   opkit.py build   <operation.json> [-o folder]   <id>_GER.campack2 and <id>_RUS.campack2, checked; writes nothing on an error
   opkit.py selftest <packs folder>                reading and writing finished packs gives back the same bytes
@@ -1520,6 +1521,66 @@ ARMS = {'53k43': '45 mm guns', '53k': '45 mm guns', 'atg': 'AT guns', 'atg_old':
         'pz4gl': 'Pz IV', 'stug3f8': 'StuG III'}
 
 
+def contents(plats):
+    """(squads of men, equipment lines) of some platoons"""
+    sq = collections.Counter()
+    for p in plats:
+        for r in (p.kid('pool').rows if p.kid('pool') else []):
+            sq[re.sub(r'^(rn_)?(rkka|wer)_', '', re.sub(r'_[bcr]?com$', '', r[0][1]))] += count(r)
+    men = re.compile(r'(^|_)(com_|squad|team|corr|com$)')
+    return sum(v for k, v in sq.items() if men.search(k)), [f'{v} × {ARMS.get(k, k)}' for k, v in sorted(sq.items()) if not men.search(k)]
+
+
+def cmd_view(a):
+    op = Op(a.file)
+    b = Build(op)
+    g, txt = b.g, Texts(op)
+    plat = {q.name: q for q, _ in b.act}
+    spot = {(j['f']['id'], j['what'], j['k']): j for j in b.jobs}
+    group = collections.defaultdict(list)
+    for q, info in b.act:
+        if is_group(q):
+            group[info['f']['id']].append(q)
+
+    def stand(fid, what, k, ev):
+        j = spot.get((fid, what, k))
+        if not j or 'node' not in j:
+            return None
+        n = g.nodes[j['node']]
+        return dict(at=[n['mx'], n['my']], sq=[n['x'], n['y']], where=txt.where(n['mx'], n['my'], 0), ev=ev, turn=j['turn'], shift=round(j['shift']),
+                    km=round(line_dist((n['mx'], n['my']), op.front) / 1000, 1) if j['turn'] == 1 else None)
+    forms = []
+    for f in op.forms:
+        mem = [p for p in b.made[f['id']]['members'] if not is_group(p)]
+        men, arms = contents(mem)
+        gs = []
+        for k, w in enumerate(f['groups']):
+            at = stand(f['id'], 'group', k, w.get('evidence'))
+            if at:
+                m, have = contents([plat[r[0][1]] for r in group[f['id']][k].kid('slots').rows if r[0][1] in plat])
+                gs.append(dict(at, has=([f'{m} squads'] if m else []) + have))
+        nm = two(f['name'])[0]
+        forms.append(dict(id=f['id'], side=f['side'], name=nm, short=two(f.get('short') or f['name'])[0], up=two(op.by[f['parent']]['name'])[0] if f.get('parent') else '',
+                          kind='tank' if f.get('arm') == 'tank' else 'artillery' if f.get('level') == 'artillery' else 'foot', size=f.get('size', ''),
+                          stand=f.get('stand_in', ''), game=f'{len(mem)} platoons, {men} squads' if mem else 'name only', arms=arms,
+                          hq=stand(f['id'], 'hq', 0, f.get('hq_evidence')), groups=gs))
+    text = op.d.get('text', {})
+    clock = lambda t: f'{op.clock(t).day} {MONTH[op.clock(t).month][0]}, {op.clock(t):%H:%M}'
+    briefs = {t: {s: two(h)[0] for s, h in v.items() if h} for t, v in text.get('briefings', {}).items()}
+    data = dict(title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
+                clocks=[clock(t) for t in range(1, op.turns + 1)], ground=op.ground, front=op.front, fronts=op.d.get('front_by_turn', {}),
+                lines={k: v for k, v in op.lines.items() if k != 'crossing'}, nodes=[[n['mx'], n['my']] for n in g.nodes],
+                places=[dict(name=two(p['name'])[0], at=p['at'], value=p.get('value', 0)) for p in op.places],
+                defences=[dict(side=w['side'], line=w['line']) for w in op.d.get('defences', [])], forms=forms, orders=op.orders,
+                goals={f'{t}:{o[2]}:{o[3]}': txt.where(o[2], o[3], 0) for t, v in op.orders.items() for o in v}, briefs=briefs,
+                open=[t for _, t in check_op(op, g, b.jobs) + [('note', n) for n in b.notes]])
+    page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'view.html'), encoding='utf-8').read()
+    out = a.out or os.path.join(op.dir, f'{op.id}_map.html')
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(page.replace('/*DATA*/', json.dumps(data, ensure_ascii=False).replace('<', '\\u003c')))
+    print('wrote', out)
+
+
 def cmd_sheet(a):
     op = Op(a.file)
     b = Build(op)
@@ -1647,6 +1708,7 @@ def main():
     s.add_argument('--turns', type=int, required=True); s.add_argument('--chapter'); s.add_argument('--polygon')
     s = sub.add_parser('lines'); s.add_argument('file'); s.add_argument('layers', nargs='+')
     s = sub.add_parser('sheet'); s.add_argument('file'); s.add_argument('-o', '--out')
+    s = sub.add_parser('view'); s.add_argument('file'); s.add_argument('-o', '--out')
     s = sub.add_parser('templates'); s.add_argument('packs'); s.add_argument('text', nargs='?')
     s = sub.add_parser('check'); s.add_argument('file')
     s = sub.add_parser('preview'); s.add_argument('file'); s.add_argument('-o', '--out'); s.add_argument('--turn', type=int, default=1)
