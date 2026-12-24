@@ -161,3 +161,14 @@ From the study `game-study/orders-briefings/STUDY.md` (24 December 2026):
 `bash tool/pages.sh` builds the battle maps page (`view`) and the unit map page (game-build/oob-nodes/build_page.py) from the battle files, about 75 seconds.
 - `bgroups.py` reads the spots of every battle group from the built operation: role, platoon, men, weapons, vehicles, empty spots, and what the group can still draw on (observers with their guns and shells, spare platoons, aircraft). `bgroups.html` draws it on both pages. A squad, weapon, vehicle or call without a plain word stops the build: add the word in `bgroups.py`.
 - Nodes come from the operation's graph. `on_nodes` puts every unit on a free node on each turn, for the page only.
+
+## Victory goals of each side (`goals`, optional)
+
+Without the key both sides are scored by the general weights of the base pack. With it a side gets goals of its own, the game's newer count (ten of its 78 packs use it):
+
+```
+"goals": {"GER":  {"pt_end": [1, 0.6, 1, 1.5], "user_str": [1, 0.4, 1, 1], "pt_hold": [1, 0.5, 0, 1]},
+          "USSR": {"pt_end": [1, 0.4, 1, 1.5], "pt_capt": [1, 0.1, 0, 1]}}
+```
+
+Each goal is `[value for full points (0 or 1), edge of the range (no points; a primary goal fails beyond it), 1 primary or 0 secondary, points]`. What can be measured: `user_str` own strength, `alied_str`, `enemy_str`, `pt_end` key points at the end, `pt_hold` held, `pt_capt` captured, `user_reserve`, `user_bgs2reserve`. At least one goal of a side is primary. Give the attacker key points at the end and capture, the defender holding, and set the edges from the historical result. Not seen in the game.

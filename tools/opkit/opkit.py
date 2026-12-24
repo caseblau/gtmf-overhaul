@@ -28,6 +28,8 @@ from gtpack import Node, cell, fcc, unfcc
 SQ = 1024.0
 DEG = 111320.0                                  # metres in a degree, as the terrain tools count
 GER, USSR = fcc('GER'), fcc('USSR')            # side codes, also the owner codes of the map nodes
+# what the game can measure (manual 2026-12, chapter 2): own strength, allies, enemy strength, key points at the end, held, captured, reserves
+GOALS = ('user_str', 'alied_str', 'enemy_str', 'pt_end', 'pt_hold', 'pt_capt', 'user_reserve', 'user_bgs2reserve')
 SIDES = {'GER': (GER, 'GER', 'GER'), 'USSR': (USSR, 'USSR', 'RUS')}   # node owner, side field, pack suffix
 ROAD, RAIL, NOWAY = 1, 2, 3
 HAMLET, HEIGHT, WOODS, VILLAGE = 1, 2, 16, 32
@@ -194,6 +196,16 @@ class Op:
         self.W, self.H = self.cols * SQ, self.rows * SQ
         self.start = datetime.datetime.strptime(d['start'], '%Y-%m-%d %H:%M')
         self.turns, self.hours = int(d['turns']), int(d.get('hours_per_turn', 4))
+        self.goals = {k: v for k, v in (d.get('goals') or {}).items() if not k.startswith('_')}
+        for side, goals in self.goals.items():
+            if side not in ('GER', 'USSR'):
+                raise SystemExit(f'goals: unknown side {side}')
+            for k, v in goals.items():
+                full, edge, prim, points = v if len(v) == 4 else (None,) * 4
+                if k not in GOALS or full not in (0, 1) or not 0 <= edge <= 1 or prim not in (0, 1) or points <= 0:
+                    raise SystemExit(f'goals {side} {k}: {v} should be [value for full points 0 or 1, edge 0..1, 1 primary or 0 secondary, points]')
+            if not any(v[2] for v in goals.values()):
+                raise SystemExit(f'goals {side}: at least one must be primary')
         self.frozen = self.start.month in (12, 1, 2)       # marsh and ponds carry
         self.front, self.ground = d['front'], d['german_ground']
         # the front line is data for the side checks; it is drawn on the sketches and the map page only if asked for
@@ -1007,6 +1019,16 @@ class Build:
                          date_beg=bcd(op.start.strftime('%Y%m%d')), time_beg=bcd(op.start.strftime('%H%M')), turns=op.turns,
                          hours_per_turn=op.hours, op_id=oid, shared=oid, op_num=1 if side == 'GER' else 0, block_user_ctrl=False).items():
             camp.set(k, v)
+        goals = op.goals.get(side)
+        if goals:
+            # the game's newer count: own objectives for a side in place of the general weights (bits 0x3000000 of features)
+            for k in ('score_wei_base', 'score_wei_ext_01', 'score_wei_ext_02'):
+                camp.set(k, (0.0,) * 4)
+            camp.set('score_bonus', (0, 0, 0, 0))
+            camp.set('camp_params', (1.0, 1.0, 0.0, 0.0))
+            camp.set('features', camp.get('features') | 0x3000000)
+            for k in GOALS:
+                camp.set('ns_' + k, tuple(float(x) for x in goals.get(k, (0, 0, 0, 0))))
         root.kid('reserves').kids = res = [f.copy() for f in self.res]
         for f in res:
             f.set('ai', self.ai[f.name] if f.get('side') == fcc(SIDES[foe][1]) else 'USER')
