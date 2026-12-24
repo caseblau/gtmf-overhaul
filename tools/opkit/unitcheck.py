@@ -84,9 +84,10 @@ def check(op_path, pack_path, records=None, support=None):
     ids = {f['id'] for f in op['formations']}
     lender = {}                       # an observer lent to another formation is named <borrower>_fo_<lender without side>_<n>
     for n in plat:
-        m = re.match(r'^([a-z]+)_.+_fo_(.+)_\d+$', n)
-        if m and m.group(1) + '_' + m.group(2) in ids:
-            lender[n] = 'p_' + m.group(1) + '_' + m.group(2)
+        m = re.match(r'^[a-z]+_.+_fo_(.+)_\d+$', n)                # the borrower may be of another army (Polish brigade, Soviet guns)
+        own = [i for i in ids if m and i.split('_', 1)[-1] == m.group(1)]
+        if len(own) == 1:
+            lender[n] = 'p_' + own[0]
     out = []
     def fault(no, f, what, detail):
         out.append(dict(battle=op['id'], check=no, unit=f['id'], name=english(f.get('name')), fault=what, detail=detail))
