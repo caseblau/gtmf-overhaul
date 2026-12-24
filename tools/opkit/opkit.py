@@ -36,7 +36,7 @@ KINDS = {'hamlet': HAMLET, 'height': HEIGHT, 'village': VILLAGE}
 SLOT = {'UNI': ('UNI', 'SUP'), 'COM': ('COMC', 'COM'), 'SUP': ('SUP', 'CTRL', 'SUPM'), 'STR': ('STR', 'SUPM'),
         'SCT': ('SCT', 'CTRL'), 'SUPM': ('SUPM',)}
 TOP = ('p_ra_rgk', 'p_we_okh')                  # the two headquarters reserves: never removed
-WEATHER = {'clear', 'cloudy', 'rain', 'fog'}       # as in the finished operations
+WEATHER = {'clear', 'cloudy', 'rain', 'fog', 'hvy_fog', 'snow', 'blizzard', 'windy'}       # the first four as in the finished operations; the others stand in the game's season tables, not seen in an operation yet
 MONTH = [None, ('January', 'января'), ('February', 'февраля'), ('March', 'марта'), ('April', 'апреля'), ('May', 'мая'),
          ('June', 'июня'), ('July', 'июля'), ('August', 'августа'), ('September', 'сентября'), ('October', 'октября'),
          ('November', 'ноября'), ('December', 'декабря')]
@@ -944,7 +944,8 @@ class Build:
             if r is None:
                 if len(rows) < 8:
                     r = [None, None]
-                    rows.append(r)
+                    scouts = [i for i, x in enumerate(rows) if unfcc(x[1][1]) == 'SCT'] if kind == 'CTRL' else []
+                    rows.insert(scouts[-1] + 1 if scouts else len(rows), r)      # observers right behind the scouts, as in the game's own groups
                 else:
                     r = spare(q, f, asked)
                     if r is None:
@@ -965,7 +966,12 @@ class Build:
                 o, _, one = o.partition(':')                    # "unit:platoon" names the platoon, else the first free one
                 got = free(o, ('SUP', 'SUPM', 'STR', 'UNI')) or free(o, ('CTRL', 'SCT'))
                 if one:
-                    got = [p for p in got if p.name == f'{o}_{one}']
+                    # a named platoon may be of any kind, an observer too
+                    got = [p for p in free(o, ('SUP', 'SUPM', 'STR', 'UNI', 'CTRL', 'SCT')) if p.name == f'{o}_{one}']
+                    if not got:                                 # an observer that already rides in another battle group changes over
+                        got = [p for p in self.made.get(o, {}).get('members', []) if p.name == f'{o}_{one}' and p.name in plat and p.name not in kept and unfcc(p.get('real_type')) == 'CTRL']
+                        for r in (r for g, _, _ in groups for r in g.kid('slots').rows if got and r[0][1] == got[0].name):
+                            r[0] = cell(P.K_STR, '')
                     if not got:
                         raise OpError(f'{q.name}: {o} has no free platoon {one} to attach')
                 if not got:                                     # all of them stand in the unit's own battle groups: lend the last one of the fullest
