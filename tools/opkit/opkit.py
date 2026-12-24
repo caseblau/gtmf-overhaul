@@ -1126,7 +1126,7 @@ class Build:
 
 
 # ================================================================ briefings
-UNIT_RULES_STOP = False      # True: a mixed battle group, a group without commander and a formation without vehicles stop the build
+UNIT_RULES_STOP = True       # True: a mixed battle group, a group without commander and a formation without vehicles stop the build
 # squads that carry others: lorries, cars and carriers of the game and of the 1944 mod
 TRANSPORT = re.compile(r'opel_blitz|zis5|gazmm|gaz66|landrover$|jwillys|sdkfz25|m3a1_scout|btr60|m113|kubel|schwimm|stude')
 LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_ita', 'loc_fra', 'loc_spa', 'loc_bra', 'loc_por', 'loc_pol', 'loc_cze']
