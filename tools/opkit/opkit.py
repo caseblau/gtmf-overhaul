@@ -1121,6 +1121,10 @@ class Build:
                 if given.get(t - 1) and not given.get(t):
                     rows.append(('DEF', a, t, sd))
         root.kid('ai_orders').rows = [[cell(P.K_ARR, fcc(k)), cell(P.K_ARR, (a, t, sd))] for k, a, t, sd in rows]
+        # planned fire: off-map guns or aircraft of a side on one square and turn, the same rows in both packs, as in the game's
+        # Kolomak and Andreevka (1943): (kind, column, row from the north, 0x1000003), (0, turn, side that fires)
+        root.kid('ai_orders').rows += [[cell(P.K_ARR, (fcc(FIRE[k]), int(x // 1024), int((op.H - y) // 1024), 0x1000003)), cell(P.K_ARR, (0, t, fcc(SIDES[s][1])))]
+                                       for t, k, s, x, y in fires(op)]
         Texts(op).fill(side, say)
         keep = {}
         for l in text:                      # names of the base pack that its unused pool list still points to
@@ -1154,6 +1158,20 @@ UNIT_RULES_STOP = True       # True: a mixed battle group, a group without comma
 TRANSPORT = re.compile(r'opel_blitz|zis5|gazmm|gaz66|landrover$|jwillys|sdkfz25|m3a1_scout|btr60|m113|kubel|schwimm|stude')
 LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_ita', 'loc_fra', 'loc_spa', 'loc_bra', 'loc_por', 'loc_pol', 'loc_cze']
 STAMP = re.compile(r'^\s*\d{1,2}[:.]\d{2}(\s*(h|ч\.?))?\s*,\s*\d{1,2}\.?\s+[^\s.,]+\s*(\d{4}\s*(г\.?)?)?\s*[.:]\s*')
+
+
+FIRE = {'arty': 'ARTY', 'bomb': 'BOMB'}
+
+
+def fires(op):
+    """"fire": {"turn": [["arty" or "bomb", "GER" or "USSR" (who fires), x, y], ...]}, metres from the SW corner"""
+    out = []
+    for t, v in (op.d.get('fire') or {}).items():
+        for k, s, x, y in v:
+            if k not in FIRE or s not in SIDES or not 1 <= int(t) <= op.turns or not (1024 <= x < op.W - 1024 and 1024 <= y < op.H - 1024):
+                raise OpError(f'fire on turn {t}: {k} {s} {x}, {y} is not possible (kind arty or bomb, side, turn 1 to {op.turns}, inside the outer ring)')
+            out.append((int(t), k, s, x, y))
+    return sorted(out)
 
 
 def limits(op):
@@ -2017,7 +2035,7 @@ def check_pack(path, squads=None):
     if ring:
         note(f'{len(ring)} attacks aim at the outer ring of squares, where nothing can be fought over: ' +
              ', '.join(f'turn {t} {a}' for t, a in list(ring)[:4]) + (' ...' if len(ring) > 4 else ''))
-    idle = {unfcc(a[0]) for k, a in root.kid('ai_orders').table() if a[2] != user and unfcc(a[0]) not in ids}
+    idle = {unfcc(a[0]) for k, a in root.kid('ai_orders').table() if a[0] and a[2] != user and unfcc(a[0]) not in ids}
     if idle:
         note(f'posture rows for {len(idle)} AI names without a platoon here (left over from the template)')
     miss = [f.get('name') for f in forms.values() if f.get('name') not in pk.T['eng']]

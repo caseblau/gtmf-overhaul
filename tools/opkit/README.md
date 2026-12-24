@@ -172,3 +172,7 @@ Without the key both sides are scored by the general weights of the base pack. W
 ```
 
 Each goal is `[value for full points (0 or 1), edge of the range (no points; a primary goal fails beyond it), 1 primary or 0 secondary, points]`. What can be measured: `user_str` own strength, `alied_str`, `enemy_str`, `pt_end` key points at the end, `pt_hold` held, `pt_capt` captured, `user_reserve`, `user_bgs2reserve`. At least one goal of a side is primary. Give the attacker key points at the end and capture, the defender holding, and set the edges from the historical result. Not seen in the game.
+
+## Planned artillery fire and bombing (`fire`, optional)
+
+`"fire": {"3": [["arty", "USSR", x, y], ["bomb", "GER", x, y]]}`: on that turn the side fires on or bombs the square of that point. Written as the game does (read in Kolomak, Semenovka, Andreevka: at most 18 fires and 5 bombings a battle), the same in both packs. Only recorded fire, with hour and place.
