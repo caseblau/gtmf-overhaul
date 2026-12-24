@@ -163,10 +163,10 @@ def check(op_path, pack_path, records=None, support=None):
             for n, w in said:
                 k = w[:-1]
                 have = sum(v for kk, v in total.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
-                part = lambda c: sum(v for kk, v in c.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
+                share = lambda c: sum(v for kk, v in c.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
                 if abs(have - n) > max(1, 0.1 * n) and (want or have < n):     # a rifle regiment's "guns" may or may not count its anti-tank guns
                     fault(3, f, f'the records say {n} {w}, the pack holds {have}' + (f': {n - have} are nowhere' if have < n else ''),
-                          f'in battle groups {part(on)}, called from off the map {part(off)}, in reserve platoons {part(out_)}; record: {rec[f["id"]][:120]}')
+                          f'in battle groups {share(on)}, called from off the map {share(off)}, in reserve platoons {share(out_)}; record: {rec[f["id"]][:120]}')
         elif want and level and (want[0], level[0]) in TOE and main:
             n, src = TOE[want[0], level[0]]
             if main < 0.6 * n:
