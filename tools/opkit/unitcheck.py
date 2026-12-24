@@ -66,6 +66,8 @@ def check(op_path, pack_path, records=None, support=None):
     pk = O.Pack(pack_path)
     date = '_'.join(op['id'].split('_')[:2])
     tubes = {}
+    part = [('mt120_coy', 6), ('mt120_bat', 4), ('mt120_plat', 2), ('nbw41_plat', 6), ('bm13_plat', 8), ('b4x3', 3), ('mrs18_plat', 3), ('ml20x2', 2), ('fk295r', 2), ('zis3_sq', 2)]
+    call_size = lambda c: tubes.get(c) or next((n for k, n in part if k in c), 4)      # barrels behind one call
     if support and os.path.exists(support):
         for r in csv.reader(open(support, encoding='utf-8')):
             if len(r) > 6 and r[6][:1].isdigit():
@@ -106,7 +108,7 @@ def check(op_path, pack_path, records=None, support=None):
             for r in p.kid('pool').table():
                 if r[4]:
                     k2 = klass(r[4].replace('artsup', '')) or 'gun'
-                    off[k2] += tubes.get(r[4], 4) * r[1][0]
+                    off[k2] += call_size(r[4]) * r[1][0]
         total = on + off + out_
         want = next(((k, ok) for k, rx, ok in KIND if rx.search(name)), None)
         level = next(((k, n) for k, rx, n in LEVEL if rx.search(name)), None)
@@ -138,7 +140,7 @@ def check(op_path, pack_path, records=None, support=None):
             if g.get('pool') != pool:
                 continue
             mem = [plat[n] for n, _ in g.kid('slots').table() if n in plat]
-            fight = [p for p in mem if kind_of(p) in ('UNI', 'STR', 'SUP', 'SUPM')]
+            fight = [p for p in mem if kind_of(p) in ('UNI', 'STR', 'SUP', 'SUPM', 'SCT')]
             squads = sum(r[1][0] for p in mem for r in p.kid('pool').table())
             arm = sum(r[1][0] for p in mem for r in p.kid('pool').table() if klass(r[0]) in ('tank', 'self-propelled gun'))
             ART = ('rocket launcher', 'mortar', 'howitzer', 'infantry gun', 'field gun', 'anti-tank gun', 'anti-aircraft gun', 'self-propelled gun')
