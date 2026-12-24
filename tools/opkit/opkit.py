@@ -1069,9 +1069,10 @@ class Build:
         root.kid('mg_nodes').rows = rows
         root.kid('mg_links').rows = [[cell(P.K_ARR, (i, j, 1 if g.nodes[i]['edge'] != g.nodes[j]['edge'] else 2, k)), cell(P.K_VEC, c)]
                                      for i, j, c, k in g.links]
-        # ... and a row for every platoon it binds: (marker, (platoon, side of the line))
+        # ... and a row for every battle group and headquarters it binds: (marker, (its number, side of the line))
         root.kid('tac_limits').rows = [[cell(P.K_STR, b['name']), cell(P.K_ARR, (q0.get('uid'), b['flag'][info['f']['id']], 0, 0))]
-                                       for b in limits(op) if b['name'] for q0, info in self.act if info.get('f') and info['f']['id'] in b['flag']]
+                                       for b in limits(op) if b['name'] for q0, info in self.act if info.get('f') and info['f']['id'] in b['flag']
+                                       and (is_group(q0) or is_hq(info['tpl']))]     # the game binds battle groups and headquarters only
         text = {l: dict(v) for l, v in self.text.items()}
 
         def say(key, pair):
