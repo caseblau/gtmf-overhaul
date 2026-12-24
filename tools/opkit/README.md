@@ -176,3 +176,7 @@ Each goal is `[value for full points (0 or 1), edge of the range (no points; a p
 ## Planned artillery fire and bombing (`fire`, optional)
 
 `"fire": {"3": [["arty", "USSR", x, y], ["bomb", "GER", x, y]]}`: on that turn the side fires on or bombs the square of that point. Written as the game does (read in Kolomak, Semenovka, Andreevka: at most 18 fires and 5 bombings a battle), the same in both packs. Only recorded fire, with hour and place.
+
+## Kind of a battle group
+
+The build sets the field `bg` of every battle group from what it holds and its sign, as the game's updated operations do: tanks `TNK` (German) or `TANK` (Soviet), guns `SUP`, assault guns `SUPM`, scouts `SCT`, infantry and engineers `UNI`. It is never kept from the template.

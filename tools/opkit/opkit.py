@@ -35,6 +35,9 @@ ROAD, RAIL, NOWAY = 1, 2, 3
 HAMLET, HEIGHT, WOODS, VILLAGE = 1, 2, 16, 32
 KINDS = {'hamlet': HAMLET, 'height': HEIGHT, 'village': VILLAGE}
 # which platoon may stand in which slot of a battle group (every slot of nine finished operations)
+# battle groups in which a platoon of another company is recorded: name of the group and the paper
+LENT_ON_RECORD = {'pl_1pabr_mrb_g1': '12 August 1944, 04:40: 2nd Company with one rifle platoon of the 1st (Przymanowski, Studzianki, p.165, 166, 267)'}
+
 SLOT = {'UNI': ('UNI', 'SUP'), 'COM': ('COMC', 'COM'), 'SUP': ('SUP', 'CTRL', 'SUPM'), 'STR': ('STR', 'SUPM'),
         'SCT': ('SCT', 'CTRL'), 'SUPM': ('SUPM',)}
 TOP = ('p_ra_rgk', 'p_we_okh')                  # the two headquarters reserves: never removed
@@ -999,7 +1002,7 @@ class Build:
                     raise OpError(f'{q.name}: no room for a platoon of {o}, a battle group has at most 8; attach fewer')
         fights = {unit for unit, m in self.made.items() if any(p.name in taken for p in m['members'])}
         for o in self.made:
-            if o in fights or not free(o, ('CTRL',)):
+            if o in fights or all('_fo_' in p.name for p in free(o, ('CTRL',))):       # observers of corps guns inside a division wait in its reserve, as in the game
                 continue
             for q, f, pools in sorted((g for g in groups if o in g[2]), key=lambda g: sum(bool(r[0][1]) for r in g[0].kid('slots').rows)):
                 if ride(q, f, free(o, ('CTRL',))[0]):
@@ -1055,6 +1058,7 @@ class Build:
                     xy, turn = (n['x'], n['y'], j['node']), (j['turn'],)
             acts.append(q)
             pos.append([cell(P.K_ARR, (u,) + xy), cell(P.K_ARR, turn)])
+        group_kinds(acts)
         root.kid('act_platoons').kids = acts
         root.kid('plat_pos').rows = pos
         rows = []
@@ -1150,6 +1154,29 @@ class Build:
         # the game's own packs carry 13 languages; where no translation is given the English text stands in
         items[at:at] = [('text', kind, l, P.dump_text(l, keep['eng'])) for l in LANGS if l not in have]
         return oid, P.pack_bytes(items)
+
+
+TANK_SIGNS = ('pl_t34', 'pl_t70', 'pl_pz3', 'pl_pz4', 'pl_pz5', 'pl_tiger', 'pl_mk', 'pl_kv', 'pl_is')
+
+
+def group_kinds(acts):
+    """What a battle group is for the game (bg): tanks TNK (German) or TANK (Soviet), guns SUP, assault guns SUPM, scouts SCT, infantry and engineers UNI."""
+    by = {a.name: a for a in acts}
+    for g in acts:
+        if not is_group(g):
+            continue
+        kinds = collections.Counter(unfcc(by[n].get('real_type')) for n, _ in g.kid('slots').table() if n in by)
+        kinds = collections.Counter({k: v for k, v in kinds.items() if k in ('UNI', 'SUP', 'SUPM', 'SCT', 'STR')})
+        sign = g.get('str_sprite') or ''
+        if sign.startswith(TANK_SIGNS):
+            kind = 'TNK' if g.get('side') == GER else 'TANK'
+        elif sign in ('plu_commander', 'plu_saps') or not kinds:
+            kind = 'UNI'
+        elif kinds['UNI'] and sign.startswith('plu_') and sign != 'plu_mortars':
+            kind = 'SCT' if kinds['SCT'] > kinds['UNI'] else 'UNI'
+        else:
+            kind = kinds.most_common(1)[0][0]
+        g.set('bg', kind)
 
 
 # ================================================================ briefings
@@ -1685,7 +1712,7 @@ def check_pack(path, squads=None):
         own = lambda q: q.get('pool') == home and q.get('code') & 0xff0 == coy
         line = [q for _, q in rows_ if q is not None and q is not com and kind_(q) in ('UNI', 'STR')]
         other = [q for q in line if q.get('pool') == home and not own(q) and q.get('code') & 0xf00 and q.get('code') & 0x0f0]
-        if other:
+        if other and a.name not in LENT_ON_RECORD:
             mixed.append(f'{a.name} ({com.name} leads {", ".join(q.name for q in other)})')
         order = [own(q) for _, q in rows_ if q is not None and q is not com and kind_(q) not in ('CTRL', 'SCT')]
         if order != sorted(order, reverse=True):
