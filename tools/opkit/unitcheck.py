@@ -54,8 +54,8 @@ TOE = {('self-propelled', 'regiment'): (21, 'shtat 010/484 and 010/462: 21 guns 
        ('mortar', 'brigade'): (108, 'three regiments of 36'), ('howitzer', 'regiment'): (24, 'howitzer regiment: 24 to 28 howitzers'),
        ('rocket', 'regiment'): (24, 'guards mortar regiment: 24 launchers; German rocket regiment: 54'), ('anti-tank', 'regiment'): (24, 'anti-tank regiment: 24 guns')}
 GAME_P95_SQUADS = 33          # measured on the game's own 2,119 battle groups: median 19, 90 % up to 29, 95 % up to 33
-RECORD = re.compile(r'(\d+)\s+(tanks?|mortars?|howitzers?|self-propelled guns?|assault guns?|SU-\d+|ISU-\d+|T-34|M-13 launchers?|launchers?|guns?)\b')
-REC_KIND = lambda w: ('tank' if re.match(r'tank|T-34', w) else 'mortar' if w.startswith('mortar') else 'howitzer' if w.startswith('how') else
+RECORD = re.compile(r'(\d+)\s+(?:(?:light|heavy|medium|field)\s+)?(?:and\s+(\d+)\s+(?:light|heavy|medium)\s+)?(tanks?|mortars?|howitzers?|self-propelled guns?|assault guns?|SU-\d+|ISU-\d+|T-34|T-70|IS-2|M-13 launchers?|rocket launchers?|launchers?|guns?)\b')
+REC_KIND = lambda w: ('tank' if re.match(r'tank|T-34|T-70|IS-2', w) else 'mortar' if w.startswith('mortar') else 'howitzer' if w.startswith('how') else
                       'self-propelled gun' if re.match(r'self|assault|SU|ISU', w) else 'rocket launcher' if 'launcher' in w else 'gun')
 
 def english(name):
@@ -113,7 +113,12 @@ def check(op_path, pack_path, records=None, support=None):
             fault(1, f, f'called {want[0]}, holds no such weapon on or off the map', f'{len(mine)} platoons')
         # 2 size
         main = sum(v for k, v in heavy.items() if not want or k in want[1])
-        said = RECORD.findall(rec.get(f['id'], ''))
+        sums = collections.Counter()
+        for n, n2, w in RECORD.findall(rec.get(f['id'], '')):
+            sums[REC_KIND(w)] += int(n) + int(n2 or 0)
+        if sums.get('gun') and sums.get('howitzer'):               # "30 guns of 76 mm, 10 howitzers": count all barrels together
+            sums['gun'] += sums.pop('howitzer')
+        said = [(n, k + 's') for k, n in sums.items()]
         if want and level and not said and 0 < main < level[1]:
             fault(2, f, f'called a {level[0]}, holds {main} main weapons', f'{show(heavy)}; a {level[0]} has at least {level[1]}')
         for g in groups:
@@ -139,7 +144,7 @@ def check(op_path, pack_path, records=None, support=None):
         # 3 strength
         if said:
             for n, w in said:
-                n, k = int(n), REC_KIND(w)
+                k = w[:-1]
                 have = sum(v for kk, v in total.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
                 part = lambda c: sum(v for kk, v in c.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
                 if abs(have - n) > max(1, 0.1 * n):
