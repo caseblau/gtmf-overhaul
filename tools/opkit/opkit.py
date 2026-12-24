@@ -1212,6 +1212,8 @@ def drawn_sketches(op):
             if os.path.exists(q):
                 d = json.load(open(q, encoding='utf-8'))
                 if named or d.get('ready') is True:
+                    # sizes on the screen: the game's own sketches use text_scale 0.5 to 0.7 and a line_scale of 1.5 on a tall map
+                    op._drawn_scale = (float(d.get('text_scale', 0.6)), float(d.get('line_scale', 1.4)))
                     op._drawn = {sd: {int(t): v for t, v in d[sd].items()} for sd in ('GER', 'USSR') if d.get(sd)}
                 break
     return op._drawn
@@ -1526,8 +1528,11 @@ class Script:
         keys = [f'brief_{t:02d}' for t in self.shown]             # a sketch only where the plan changes
         fn = {f'draw_brief_{t:02d}': self.draw(t, say) for t in self.shown}
         ox, oy = -(op.W / 2 + 1024), -(op.H / 2 + 1024)
-        fn['settings'] = [i('font', (2, 'handw')), i('line_scale', (0, op.W), (0, op.H), (0, 1.0), (0, ox), (0, oy)),
-                          i('text_scale', (0, op.W), (0, op.H), (0, 0.4), (0, ox), (0, oy)), i('ret')]
+        sk = op.d.get('sketch', {})
+        ts, ls = getattr(op, '_drawn_scale', (0.4, 1.0)) if drawn_sketches(op).get(self.side) else (0.4, 1.0)
+        ts, ls = float(sk.get('text_scale', ts)), float(sk.get('line_scale', ls))
+        fn['settings'] = [i('font', (2, 'handw')), i('line_scale', (0, op.W), (0, op.H), (0, ls), (0, ox), (0, oy)),
+                          i('text_scale', (0, op.W), (0, op.H), (0, ts), (0, ox), (0, oy)), i('ret')]
         for k in keys:
             fn[k] = [None] * 3
         fn['at_start'] = [i('log', (2, 'at_start()')), i('dump'), i('break')]
