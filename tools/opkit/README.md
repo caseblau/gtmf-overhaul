@@ -47,7 +47,7 @@ A position is `[x east, y north]` in metres from the south-west corner of the ma
 | `german_ground` | outline of the German-held area on the first turn |
 | `air` | turns on which air support arrives, `{"GER": [2, 5], "USSR": [3]}` |
 | `defences` | trenches and works to compare with the units: `name`, `side`, `date`, `line`. Shown on the preview, not put in the game. An error if not recorded within three days of the start |
-| `places` | `name`, `at`, `kind` (`village`, `hamlet`, `height`), `value` (key point worth), `main` |
+| `places` | `name`, `at`, `kind` (`village`, `hamlet`, `height`), `value` (key point worth: 2, 4 or 8 as in the game, nothing else; key points closer than 1,000 m are noted), `main` |
 | `formations` | see below |
 | `orders` | `{"3": [["attack", "formation id", x, y]]}`; `attack`, `recon`, `move` or `retreat`. An order sets the stance of that formation with its target, and it stays until the next order: `attack` and `recon` are both attacking stances (`recon` does not keep a unit out of battle), `move` marches, `retreat` falls back. The tool puts a formation on defence on the first turn it has no order, so an attack over three turns needs an order on each. Formations without orders hold. No attack stance is written, so the computer attacks only where an order says so |
 | `boundaries` | optional `[{"name": "bnd_4rc_29rc", "side": "USSR", "between": ["ra_4grc", "ra_29grc"], "line": [[x, y], ...]}]`. Drawn on the sketch as a thin black line, and written into the pack as the game does it: one marker and a row for every platoon of the named formations, which the computer then never leaves (it does not choose a target beyond the line). The game knows only ONE STRAIGHT line across the whole map per boundary, and a drawn boundary is usually bent. So for each formation of `between` the tool picks, among the pieces of the drawn line and its chord, the straight line nearest to the drawn one that leaves every group and every order target of that formation (and all under it) on its own side; a formation for which there is none is not held, and the check says so. A boundary therefore never stops an order of the plan. `"keeps": [ids]` instead of `between` binds one side only; several boundaries naming the same formation give it a sector; `"drawn_only": true` draws without binding |
@@ -92,6 +92,11 @@ On later turns the map page shows units at the goals of their orders, kept on th
 `evidence` is for people, the game does not see it: R recorded point, V recorded village or sector, E estimate.
 
 ## Rules the tool checks
+
+Two rules on the finished pack, with what the game's own 53 operations do (`game-study/battle-groups/`):
+
+* **A battle group is one company:** its own commander, its own platoons, then attached heavy weapons and observers. Error: a group without a commander; a group led by a company commander that holds line platoons (kinds UNI, STR) of another line company of the same unit. Troops of the battalion or regiment itself (submachine gunners, engineers) and platoons of another unit count as attached. Note: an attached platoon listed before the company's own. The game: 7.8 % of 1,478 company groups hold a line platoon of another company, 1.5 % two or more; 2 % of 2,119 groups have no commander; own platoons stand first in 90 %; a company group has 2 own line platoons in 64 % and 3 in 29 %.
+* **Motorised platoons have vehicles:** the game keeps them in the reserve of the formation (rows of its `pool`: lorries, cars, carriers), not in the platoon. Error: a formation with wheeled platoons (mobility WHEL: infantry, commanders, observers, guns) whose reserve holds no vehicle. Note: fewer than 0.9 vehicles a wheeled platoon. The game: 83 % of 8,281 wheeled platoons find vehicles in their reserve, median 1.6 a platoon, lower quarter 0.9.
 
 * One unit on a place. Two can crash the game.
 * A formation with battle groups needs its headquarters on the map.

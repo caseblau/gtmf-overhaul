@@ -1126,6 +1126,8 @@ class Build:
 
 
 # ================================================================ briefings
+# squads that carry others: lorries, cars and carriers of the game and of the 1944 mod
+TRANSPORT = re.compile(r'opel_blitz|zis5|gazmm|gaz66|landrover$|jwillys|sdkfz25|m3a1_scout|btr60|m113|kubel|schwimm|stude')
 LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_ita', 'loc_fra', 'loc_spa', 'loc_bra', 'loc_por', 'loc_pol', 'loc_cze']
 STAMP = re.compile(r'^\s*\d{1,2}[:.]\d{2}(\s*(h|ч\.?))?\s*,\s*\d{1,2}\.?\s+[^\s.,]+\s*(\d{4}\s*(г\.?)?)?\s*[.:]\s*')
 
@@ -1619,6 +1621,61 @@ def check_pack(path, squads=None):
     user = pk.camp.get('user_side')
     c0, r0, c1, r1 = pk.camp.get('camp_area')
     cols, rows = (c1 - c0 + 1) * 2, (r1 - r0 + 1) * 2
+    # a battle group is one company: its commander, its own platoons, then what is attached.
+    # In the game's own 53 operations (game-study/battle-groups): of 1,478 groups led by a company commander 7.8 % hold a line
+    # platoon of another line company and 1.5 % two or more; 2 % of all groups have no commander; own platoons stand first in 90 %.
+    plat_ = {a.name: a for a in acts if not is_group(a)}
+    kind_ = lambda q: unfcc(q.get('real_type'))
+    no_com, mixed, late, led_bn = [], [], [], 0
+    for a in acts:
+        if not is_group(a):
+            continue
+        rows_ = [(unfcc(sl), plat_.get(nm)) for nm, sl in a.kid('slots').table()]
+        com = next((q for sl, q in rows_ if sl == 'COM' and q is not None), None)
+        if com is None:
+            if any(q is not None for _, q in rows_):
+                no_com.append(a.name)
+            continue
+        if kind_(com) != 'COMC':                               # a battalion staff with its heavy company, as the game has them
+            led_bn += 1
+            continue
+        coy, home = com.get('code') & 0xff0, com.get('pool')
+        own = lambda q: q.get('pool') == home and q.get('code') & 0xff0 == coy
+        line = [q for _, q in rows_ if q is not None and q is not com and kind_(q) in ('UNI', 'STR')]
+        other = [q for q in line if q.get('pool') == home and not own(q) and q.get('code') & 0xf00 and q.get('code') & 0x0f0]
+        if other:
+            mixed.append(f'{a.name} ({com.name} leads {", ".join(q.name for q in other)})')
+        order = [own(q) for _, q in rows_ if q is not None and q is not com and kind_(q) not in ('CTRL', 'SCT')]
+        if order != sorted(order, reverse=True):
+            late.append(a.name)
+    if no_com:
+        err(f'{len(no_com)} battle groups have no commander: {", ".join(no_com[:6])}{" ..." if len(no_com) > 6 else ""}')
+    if mixed:
+        err(f'{len(mixed)} battle groups mix line platoons of different companies (a group is one company with its own commander and '
+            f'platoons, then attached heavy weapons and observers): {"; ".join(mixed[:4])}{" ..." if len(mixed) > 4 else ""}')
+    if late:
+        note(f'{len(late)} battle groups list an attached platoon before the company\'s own: {", ".join(late[:6])}{" ..." if len(late) > 6 else ""}')
+    # motorised platoons need vehicles, and the game keeps them in the reserve of the formation (its "pool"), not in the platoon:
+    # in its own operations 83 % of the wheeled platoons find trucks there, with a median of 1.6 trucks a platoon (lower quarter 0.9)
+    stock = {f.name: sum(r[1][0] for r in (f.kid('pool').table() if f.kid('pool') else []) if TRANSPORT.search(r[0])) for f in pk.res.kids}
+    need, inside = collections.defaultdict(collections.Counter), collections.Counter()
+    for q in plat_.values():
+        if unfcc(q.get('mobility')) != 'WHEL':
+            continue
+        if any(TRANSPORT.search(r[0]) for r in q.kid('pool').table()):
+            inside[q.get('pool')] += 1
+        else:
+            need[q.get('pool')][kind_(q)] += 1
+    word = dict(UNI='line', COMC='company commanders', COM='battalion commanders', CTRL='observers', SUP='heavy weapons', SCT='scouts', CAMP='headquarters and supply')
+    bare = {f: k for f, k in need.items() if not stock.get(f)}
+    if bare:
+        n = sum(sum(k.values()) for k in bare.values())
+        worst = sorted(bare.items(), key=lambda x: -sum(x[1].values()))
+        err(f'{n} motorised platoons in {len(bare)} formations have no vehicles, because the reserve of their formation holds none: ' +
+            '; '.join(f'{f} ({", ".join(f"{v} {word.get(k, k)}" for k, v in k_.most_common(4))})' for f, k_ in worst[:5]) + (' ...' if len(worst) > 5 else ''))
+    thin = [f'{f} ({stock[f]} for {sum(k.values())})' for f, k in need.items() if stock.get(f) and stock[f] < 0.9 * sum(k.values())]
+    if thin:
+        note(f'{len(thin)} formations hold fewer vehicles than 0.9 for each motorised platoon (the game: median 1.6): {", ".join(thin[:6])}{" ..." if len(thin) > 6 else ""}')
     # boundaries: every row names a marker and a platoon, and the platoon starts on the side it is held to
     if root.kid('tac_limits') is not None and root.kid('tac_limits').rows:
         marks = {r[3]: r for r in root.kid('tac_markers').table()}
@@ -2251,8 +2308,11 @@ def check_op(op, g, jobs):
     for a in range(len(kps)):
         for b in range(a):
             d = math.hypot(kps[a]['at'][0] - kps[b]['at'][0], kps[a]['at'][1] - kps[b]['at'][1])
-            if d < 1500:
+            if d < 1000:                                       # the game: 41 % of its key points lie in neighbouring squares
                 note(f'key points {two(kps[a]["name"])[0]} and {two(kps[b]["name"])[0]} are only {d:.0f} m apart')
+    odd = [f'{two(p["name"])[0]} ({p["value"]})' for p in kps if p['value'] not in (2, 4, 8)]
+    if odd:                                                    # measured in 47 of the game's operations: only these three marks occur
+        err(f'the worth of a key point is 2, 4 or 8 in the game, nothing else: {", ".join(odd)}')
     if not kps:
         err('no place has a "value", so the operation has no key point')
     brief = op.d.get('text', {}).get('briefings', {})
@@ -2770,7 +2830,8 @@ def battle(path):
     clock = lambda t: f'{op.clock(t).day} {MONTH[op.clock(t).month][0]}, {op.clock(t):%H:%M}'
     briefs = {t: {s: two(h)[0] for s, h in v.items() if h} for t, v in text.get('briefings', {}).items()}
     camp = op.campaign and two(op.campaign['title'])[0]
-    return dict(camp=camp or '', key=op.id.replace('_', '-').lower(), title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
+    sketch = {s: {t: [{k: v for k, v in i.items() if k != 'ru'} for i in l] for t, l in v.items()} for s, v in drawn_sketches(op).items()}
+    return dict(sketch=sketch or None, camp=camp or '', key=op.id.replace('_', '-').lower(), title=f'{two(text.get("title", op.id))[0]}, {op.start.day} {MONTH[op.start.month][0]} {op.start.year}', W=op.W, H=op.H, turns=op.turns,
                 clocks=[clock(t) for t in range(1, op.turns + 1)], ground=op.ground, front=op.front, fronts={t: v for t, v in op.fronts.items() if t > 1 or v['news']},
                 lines={k: v for k, v in op.lines.items() if k != 'crossing'}, nodes=[[n['mx'], n['my']] for n in g.nodes],
                 places=[dict(name=two(p['name'])[0], at=p['at'], value=p.get('value', 0)) for p in op.places],
