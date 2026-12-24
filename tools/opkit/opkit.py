@@ -1126,6 +1126,7 @@ class Build:
 
 
 # ================================================================ briefings
+UNIT_RULES_STOP = False      # True: a mixed battle group, a group without commander and a formation without vehicles stop the build
 # squads that carry others: lorries, cars and carriers of the game and of the 1944 mod
 TRANSPORT = re.compile(r'opel_blitz|zis5|gazmm|gaz66|landrover$|jwillys|sdkfz25|m3a1_scout|btr60|m113|kubel|schwimm|stude')
 LANGS = ['loc_ukr', 'loc_rus', 'loc_eng', 'loc_bul', 'loc_ger', 'loc_dut', 'loc_ita', 'loc_fra', 'loc_spa', 'loc_bra', 'loc_por', 'loc_pol', 'loc_cze']
@@ -1648,11 +1649,13 @@ def check_pack(path, squads=None):
         order = [own(q) for _, q in rows_ if q is not None and q is not com and kind_(q) not in ('CTRL', 'SCT')]
         if order != sorted(order, reverse=True):
             late.append(a.name)
+    # errors once the units of the five battles pass them (24 December: notes, by word of the build thread)
+    fault = err if UNIT_RULES_STOP else note
     if no_com:
-        err(f'{len(no_com)} battle groups have no commander: {", ".join(no_com[:6])}{" ..." if len(no_com) > 6 else ""}')
+        fault(f'{len(no_com)} battle groups have no commander: {", ".join(no_com[:6])}{" ..." if len(no_com) > 6 else ""}')
     if mixed:
-        err(f'{len(mixed)} battle groups mix line platoons of different companies (a group is one company with its own commander and '
-            f'platoons, then attached heavy weapons and observers): {"; ".join(mixed[:4])}{" ..." if len(mixed) > 4 else ""}')
+        fault(f'{len(mixed)} battle groups mix line platoons of different companies (a group is one company with its own commander and '
+            f'platoons, then attached heavy weapons and observers): {"; ".join(mixed[:30])}{" ..." if len(mixed) > 30 else ""}')
     if late:
         note(f'{len(late)} battle groups list an attached platoon before the company\'s own: {", ".join(late[:6])}{" ..." if len(late) > 6 else ""}')
     # motorised platoons need vehicles, and the game keeps them in the reserve of the formation (its "pool"), not in the platoon:
@@ -1671,8 +1674,8 @@ def check_pack(path, squads=None):
     if bare:
         n = sum(sum(k.values()) for k in bare.values())
         worst = sorted(bare.items(), key=lambda x: -sum(x[1].values()))
-        err(f'{n} motorised platoons in {len(bare)} formations have no vehicles, because the reserve of their formation holds none: ' +
-            '; '.join(f'{f} ({", ".join(f"{v} {word.get(k, k)}" for k, v in k_.most_common(4))})' for f, k_ in worst[:5]) + (' ...' if len(worst) > 5 else ''))
+        fault(f'{n} motorised platoons in {len(bare)} formations have no vehicles, because the reserve of their formation holds none: ' +
+            '; '.join(f'{f} ({", ".join(f"{v} {word.get(k, k)}" for k, v in k_.most_common(4))})' for f, k_ in worst[:30]) + (' ...' if len(worst) > 30 else ''))
     thin = [f'{f} ({stock[f]} for {sum(k.values())})' for f, k in need.items() if stock.get(f) and stock[f] < 0.9 * sum(k.values())]
     if thin:
         note(f'{len(thin)} formations hold fewer vehicles than 0.9 for each motorised platoon (the game: median 1.6): {", ".join(thin[:6])}{" ..." if len(thin) > 6 else ""}')
