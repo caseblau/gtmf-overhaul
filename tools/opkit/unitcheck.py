@@ -79,6 +79,12 @@ def check(op_path, pack_path, records=None, support=None):
     groups = [a for a in pk.act.kids if O.is_group(a)]
     in_group = {n for g in groups for n, _ in g.kid('slots').table() if n}
     kind_of = lambda p: O.unfcc(p.get('real_type'))
+    ids = {f['id'] for f in op['formations']}
+    lender = {}                       # an observer lent to another formation is named <borrower>_fo_<lender without side>_<n>
+    for n in plat:
+        m = re.match(r'^([a-z]+)_.+_fo_(.+)_\d+$', n)
+        if m and m.group(1) + '_' + m.group(2) in ids:
+            lender[n] = 'p_' + m.group(1) + '_' + m.group(2)
     out = []
     def fault(no, f, what, detail):
         out.append(dict(battle=op['id'], check=no, unit=f['id'], name=english(f.get('name')), fault=what, detail=detail))
@@ -87,6 +93,7 @@ def check(op_path, pack_path, records=None, support=None):
         mine = [p for p in plat.values() if p.get('pool') == pool]
         if not mine:
             continue
+        lent = [p for n, p in plat.items() if lender.get(n) == pool]
         on, off, out_ = collections.Counter(), collections.Counter(), collections.Counter()
         for p in mine:
             for r in p.kid('pool').table():
@@ -95,7 +102,9 @@ def check(op_path, pack_path, records=None, support=None):
                     on[k] += r[1][0]
                 elif k:
                     out_[k] += r[1][0]
-                if r[4]:                                           # an observer calls guns that stand off the map
+        for p in [q for q in mine if q.name not in lender] + lent:     # an observer calls guns that stand off the map
+            for r in p.kid('pool').table():
+                if r[4]:
                     k2 = klass(r[4].replace('artsup', '')) or 'gun'
                     off[k2] += tubes.get(r[4], 4) * r[1][0]
         total = on + off + out_
@@ -114,8 +123,12 @@ def check(op_path, pack_path, records=None, support=None):
         # 2 size
         main = sum(v for k, v in heavy.items() if not want or k in want[1])
         sums = collections.Counter()
-        for n, n2, w in RECORD.findall(rec.get(f['id'], '')):
-            sums[REC_KIND(w)] += int(n) + int(n2 or 0)
+        text = re.sub(r'tank destroyers?', 'self-propelled guns', rec.get(f['id'], ''))
+        text = re.sub(r'(\d+) (Pz IV|Pz V|Panthers?|Tigers?)', r'\1 tanks', text)
+        for m in RECORD.finditer(text):
+            n, n2, w = m.groups()
+            more = re.match(r'(?: of \d+ mm)?,? (?:and )?(\d+) of \d+ mm', text[m.end():])      # "18 mortars of 82 mm, 6 of 120 mm"
+            sums[REC_KIND(w)] += int(n) + int(n2 or 0) + (int(more.group(1)) if more else 0)
         if sums.get('gun') and sums.get('howitzer'):               # "30 guns of 76 mm, 10 howitzers": count all barrels together
             sums['gun'] += sums.pop('howitzer')
         said = [(n, k + 's') for k, n in sums.items()]
@@ -135,7 +148,7 @@ def check(op_path, pack_path, records=None, support=None):
                 fault(2, f, f'battle group {g.name} holds {len(bat)} batteries', f'rule of 24 Dec: a command element with 2 to 3 batteries, the rest in another group or the reserve; batteries: {", ".join(sorted(bat))}')
             elif len(fight) == 1:
                 fault(2, f, f'battle group {g.name} shows with one platoon', f'{fight[0].name}: {", ".join(f"{r[1][0]} {r[0]}" for r in fight[0].kid("pool").table())}')
-            elif want and want[0] in ('tank', 'self-propelled') and 0 < arm < (7 if want[0] == 'tank' else 4):
+            elif want and want[0] in ('tank', 'self-propelled') and 0 < arm < (7 if want[0] == 'tank' else 4) and not any(k in ('tanks', 'self-propelled guns') for _, k in said):
                 fault(2, f, f'battle group {g.name} has {arm} armoured vehicles', f'a tank company has 10, a self-propelled battery 4 or 5; platoons: {", ".join(p.name for p in fight)}')
             # 4 too big
             spare = [p for p in mine if p.name not in in_group and kind_of(p) in ('UNI', 'STR', 'SUP', 'SUPM')]
@@ -147,7 +160,7 @@ def check(op_path, pack_path, records=None, support=None):
                 k = w[:-1]
                 have = sum(v for kk, v in total.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
                 part = lambda c: sum(v for kk, v in c.items() if kk == k or (k == 'gun' and kk in ('field gun', 'howitzer', 'anti-tank gun', 'infantry gun')))
-                if abs(have - n) > max(1, 0.1 * n):
+                if abs(have - n) > max(1, 0.1 * n) and (want or have < n):     # a rifle regiment's "guns" may or may not count its anti-tank guns
                     fault(3, f, f'the records say {n} {w}, the pack holds {have}' + (f': {n - have} are nowhere' if have < n else ''),
                           f'in battle groups {part(on)}, called from off the map {part(off)}, in reserve platoons {part(out_)}; record: {rec[f["id"]][:120]}')
         elif want and level and (want[0], level[0]) in TOE and main:
