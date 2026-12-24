@@ -119,7 +119,7 @@ def check(op_path, pack_path, records=None, support=None):
             if fit * 2 < sum(heavy.values()):
                 fault(1, f, f'called {want[0]}, holds other weapons', f'on the map {show(on)}; off the map {show(off)}')
         elif want and want[0] != 'artillery' and not heavy:
-            fault(1, f, f'called {want[0]}, holds no such weapon on or off the map', f'{len(mine)} platoons')
+            fault(1, f, f'called {want[0]}, holds no such weapon on the map and no observer that calls it', f'{len(mine)} platoons; a unit kept off the map on purpose needs its observer')
         # 2 size
         main = sum(v for k, v in heavy.items() if not want or k in want[1])
         sums = collections.Counter()
@@ -133,7 +133,7 @@ def check(op_path, pack_path, records=None, support=None):
             sums['gun'] += sums.pop('howitzer')
         said = [(n, k + 's') for k, n in sums.items()]
         if want and level and not said and 0 < main < level[1]:
-            fault(2, f, f'called a {level[0]}, holds {main} main weapons', f'{show(heavy)}; a {level[0]} has at least {level[1]}')
+            fault(2, f, f'called a {level[0]}, holds {main} main weapons, and the record of that day names no number', f'{show(heavy)}; a {level[0]} has at least {level[1]}. Not a fault once records_say gives the low number')
         for g in groups:
             if g.get('pool') != pool:
                 continue
@@ -144,7 +144,8 @@ def check(op_path, pack_path, records=None, support=None):
             ART = ('rocket launcher', 'mortar', 'howitzer', 'infantry gun', 'field gun', 'anti-tank gun', 'anti-aircraft gun', 'self-propelled gun')
             gunp = [p for p in fight if any(klass(r[0]) in ART for r in p.kid('pool').table())]
             bat = {re.sub(r'_\d+p$', '', p.name) for p in gunp}
-            if gunp and len(gunp) * 2 > len(fight) and want and want[0] != 'tank' and not 2 <= len(bat) <= 3:
+            allbat = {re.sub(r'_\d+p$', '', p.name) for p in mine if kind_of(p) in ('UNI', 'STR', 'SUP', 'SUPM') and any(klass(r[0]) in ART for r in p.kid('pool').table())}
+            if gunp and len(gunp) * 2 > len(fight) and want and want[0] != 'tank' and (len(bat) > 3 or (len(bat) < 2 and len(allbat) >= 2)):
                 fault(2, f, f'battle group {g.name} holds {len(bat)} batteries', f'rule of 24 Dec: a command element with 2 to 3 batteries, the rest in another group or the reserve; batteries: {", ".join(sorted(bat))}')
             elif len(fight) == 1:
                 fault(2, f, f'battle group {g.name} shows with one platoon', f'{fight[0].name}: {", ".join(f"{r[1][0]} {r[0]}" for r in fight[0].kid("pool").table())}')
