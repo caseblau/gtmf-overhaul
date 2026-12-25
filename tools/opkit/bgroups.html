@@ -1,0 +1,53 @@
+<style>
+.spots{display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:6px;margin:8px 0}
+.spots>div{border:1.5px solid #8d8571;border-radius:6px;padding:5px 7px 6px;font-size:13px;line-height:1.3;min-width:0;overflow-wrap:anywhere;background:rgba(141,133,113,.1)}
+.spots i{display:block;font-style:normal;font-size:12px;font-weight:600;opacity:.75}
+.spots b{display:block;font-size:14px;line-height:1.2;margin-bottom:2px}
+.spots span{display:block}.spots .sm{opacity:.78;font-size:12.5px}
+.spots .none{border-style:dashed;background:none}.spots .shut{border-style:dotted;background:none;opacity:.6}
+.sup{margin:4px 0 8px;padding-left:18px}.sup li{margin:2px 0}
+details.dr{border:0;margin:0;padding:3px 0}details.dr>summary{font-size:14px;font-weight:600;padding:3px 0}
+</style>
+<script>
+// a battle group as its spots stand in the operation, and below it what it can still call or take in (data: bgroups.py)
+const ROLE={COM:'Command',SCT:'Scouts',UNI:'Infantry',STR:'Tanks',SUP:'Support',SUPM:'Assault guns'},TAKES={COMC:'a company command',COM:'a battalion command',UNI:'infantry',SUP:'guns, mortars, machine guns or engineers',CTRL:'an observer',SUPM:'assault guns',STR:'tanks',SCT:'scouts'};
+// signs, nodes and key points as in the game, with the game's own pictures. Sizes in metres on the ground: a sign 319, a node 92.5, a key point 150 (measured on three game pictures);
+// names (20 pixels) and the labels under the signs (17 pixels high) stay the same at every zoom. Q = pixels a 1,024 m square; far out, signs and nodes stop shrinking so that they can still be read
+const sized=Q=>({sign:Math.max(24,.3115*Q),node:Math.max(11,.0903*Q),key:Math.max(18,.1468*Q),name:Math.min(20,Math.max(12.5,.13*Q))});
+const pic=(id,x,y,s,o)=>`<use href="#${id}" x="${x-s/2}" y="${y-s/2}" width="${s}" height="${s}"${o<1?` opacity="${o}"`:''}/>`;
+const PEN=document.createElement('canvas').getContext('2d'),wide=(t,f)=>{PEN.font=f;return PEN.measureText(t).width},NAMEF='"Segoe UI","Open Sans","Noto Sans",Carlito,sans-serif',TAGF='Tahoma,Verdana,"DejaVu Sans",sans-serif';
+// the label under a sign, k = map units a pixel
+const tagW=t=>Math.round(wide(t,'700 12.5px '+TAGF))+12;
+const tag=(x,y,t,k,o)=>{const w=tagW(t);return `<g transform="translate(${x} ${y}) scale(${k})"${o<1?` opacity="${o}"`:''} pointer-events="none"><rect x="${-w/2}" y="-8.5" width="${w}" height="17" fill="#000" fill-opacity=".4"/><text y="4.6" text-anchor="middle" style="font:700 12.5px ${TAGF.replace(/"/g,"'")};fill:#fff;stroke:#1c1c1c;stroke-width:2.6px;paint-order:stroke;stroke-linejoin:round">${bgE(t)}</text></g>`};
+// an order as in the game, in the pale colour of the side: a disc 214 m wide where it starts (in front of the unit's sign), a shaft 90 m wide, broken for a move, and a head 480 m long
+// a faint arrow: where a unit came from since the last turn
+const PALE={GER:'#7281c0',USSR:'#c07272'};
+const arrow=(x0,y0,x1,y1,m,c,dash,o)=>{const d=Math.hypot(x1-x0,y1-y0),s=Math.min(285*m,d*.35),h=Math.min(480*m,(d-s)*.65),a=Math.atan2(y1-y0,x1-x0)*180/Math.PI;return `<g transform="translate(${x0} ${y0}) rotate(${a})" fill="${c}"${o<1?` opacity="${o}"`:''} pointer-events="none"><circle cx="${s}" r="${107*m}"/><path d="M${s} 0H${d-h+2*m}" stroke="${c}" stroke-width="${90*m}"${dash?` stroke-dasharray="${40*m} ${35*m}"`:''}/><path d="M${d} 0L${d-h} ${-120*m}V${120*m}Z"/></g>`};
+const came=(x0,y0,x1,y1,m,c)=>{const d=Math.hypot(x1-x0,y1-y0)-196*m,a=Math.atan2(y1-y0,x1-x0)*180/Math.PI;return d<150*m?'':`<g transform="translate(${x0} ${y0}) rotate(${a})" fill="${c}" opacity=".45" pointer-events="none"><path d="M0 ${-13*m}H${d-100*m}V${13*m}H0Z"/><path d="M${d} 0L${d-122*m} ${-32*m}L${d-100*m} 0L${d-122*m} ${32*m}Z"/></g>`};
+// held ground as in the game: 17 cells a square, each belongs to the nearest node, straight steps only; the ground of a side is tinted, the cells along its edge are left bright with a disc in its colour.
+// nodes in metres from the north-west corner, sides = one letter a node, G or anything else
+let heldWas=[];
+function held(nodes,sides,W,H,m){const key=sides+W+'/'+H+'/'+nodes.length+m;if(heldWas[0]===key)return heldWas[1];const c=1024/17,w=Math.round(W/c),h=Math.round(H/c),own=new Uint8Array(w*h),bin=new Map;
+nodes.forEach((n,i)=>{const q=Math.floor(n[0]/1024)+','+Math.floor(n[1]/1024);bin.has(q)||bin.set(q,[]);bin.get(q).push(i)});
+for(let y=0;y<h;y++)for(let x=0;x<w;x++){const X=(x+.5)*c,Y=(y+.5)*c,a=Math.floor(X/1024),b=Math.floor(Y/1024);let best=1e9,s=0;for(let i=a-1;i<=a+1;i++)for(let j=b-1;j<=b+1;j++)for(const t of bin.get(i+','+j)||[]){const d=Math.abs(nodes[t][0]-X)+Math.abs(nodes[t][1]-Y);if(d<best){best=d;s=sides[t]==='G'?1:2}}own[y*w+x]=s}
+const cv=document.createElement('canvas');cv.width=w;cv.height=h;const g=cv.getContext('2d'),im=g.createImageData(w,h),dot=['','',''],r=.37*c*m;
+for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=y*w+x,s=own[p];if(!s)continue;if(x&&own[p-1]!==s||x<w-1&&own[p+1]!==s||y&&own[p-w]!==s||y<h-1&&own[p+w]!==s){dot[s]+=`M${((x+.5)*c*m-r).toFixed(1)} ${((y+.5)*c*m).toFixed(1)}a${r.toFixed(1)} ${r.toFixed(1)} 0 1 0 ${(2*r).toFixed(1)} 0a${r.toFixed(1)} ${r.toFixed(1)} 0 1 0 ${(-2*r).toFixed(1)} 0`;continue}
+im.data.set(s===1?[90,100,150,87]:[121,74,70,87],p*4)}
+g.putImageData(im,0,0);const out=`<g pointer-events="none"><image href="${cv.toDataURL()}" width="${W*m}" height="${H*m}" preserveAspectRatio="none" style="image-rendering:pixelated"/><path d="${dot[1]}" fill="#5a64a0" fill-opacity=".62"/><path d="${dot[2]}" fill="#854745" fill-opacity=".62"/></g>`;heldWas=[key,out];return out}
+const bgE=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const bgOr=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' or '+a[a.length-1];
+const bgFire=f=>`${f[1]} × ${bgE(f[0])}, ${f[2]?f[2].toLocaleString('en')+' shells':'no shells left'}`;
+function bgHTML(B,id,k,side){const g=(B.g[id]||[])[k];if(!g)return'';const T=B.t,name=i=>bgE((B.f[i]||[i])[0]),full=g.s.filter(s=>s.length>1).length,men=g.s.reduce((n,s)=>n+(s.length>1?T[s[1]][2]:0),0);
+let h=`<p>${full} of 8 spots filled, ${men} men.</p><div class="spots">`;
+for(let i=0;i<8;i++){const s=g.s[i];if(!s){h+='<div class="shut"><i>Spot '+(i+1)+'</i>Not used by this group</div>';continue}
+if(s.length<2){h+=`<div class="none"><i>${ROLE[s[0]]}</i><b>Empty</b><span class="sm">Takes ${bgOr(B.fits[s[0]].map(x=>TAKES[x]))}</span></div>`;continue}
+const t=T[s[1]],f=t[5];h+=`<div><i>${ROLE[s[0]]}</i><b>${bgE(t[1])}</b>${f.length?`<span>Calls ${bgFire(f)}</span>`:''}<span>${t[2]} men${t[3]?', '+bgE(t[3]):''}</span>${t[4]?`<span class="sm">${bgE(t[4])}</span>`:''}${s[2]?`<span class="sm">${bgE(s[2])}</span>`:''}${s[3]?`<span class="sm">Lent by ${name(s[3])}</span>`:''}</div>`}
+h+='</div><h3>What can support it</h3>';
+const fo=[],pl=[];for(const i of g.p){const a=(B.f[i]||[i,[]])[1],r=[];let n=0;for(const[x,c]of a){const t=T[x];if(t[5].length)fo.push([t,c]);else{r.push([t,c]);n+=c}}if(n)pl.push([i,n,r])}
+const else_=g.p.flatMap(i=>((B.f[i]||[])[2]||[]).filter(r=>r[1]!==id||r[2]!==k));
+const riding=g.s.filter(s=>s.length>1&&T[s[1]][5].length);
+h+=fo.length?`<p><b>Guns off the map.</b> They fire when their observer rides in the group${riding.length?'. '+(riding.length>1?riding.length+' observers are':'One observer is')+' already in it; these can join':''}:</p><ul class="sup">${fo.sort((a,b)=>b[0][5][1]*b[1]-a[0][5][1]*a[1]).map(([t,c])=>`<li>${bgE(t[6])}: ${c>1?c+' observers, each for ':'1 observer for '}${bgFire(t[5])}</li>`).join('')}</ul>`:`<p><b>Guns off the map:</b> ${riding.length?'only those of the observer already in the group.':'no observer is waiting for it.'}</p>`;
+if(else_.length)h+=`<details class="dr"><summary>${else_.length} more observer${else_.length>1?'s ride':' rides'} in other groups now</summary><p class="sm">They belong to units this group may draw on.</p><ul class="sup">${else_.map(r=>`<li>${bgE(T[r[0]][6])}: ${bgFire(T[r[0]][5])}, now in ${bgE(B.n[r[1]])}, battle group ${r[2]+1}</li>`).join('')}</ul></details>`;
+h+=pl.length?`<p><b>Platoons it can take in</b> from the ${pl.length>1?pl.length+' units':'unit'} it may draw on:</p>${pl.map(([i,n,r])=>`<details class="dr"><summary>${name(i)}: ${n} platoon${n>1?'s':''}</summary><ul class="sup">${r.sort((a,b)=>b[1]-a[1]).map(([t,c])=>`<li>${c} × ${bgE(t[1])}, ${t[2]} men${t[3]?', '+bgE(t[3]):''}</li>`).join('')}</ul></details>`).join('')}`:'<p><b>Platoons it can take in:</b> none left over.</p>';
+const air=B.all[side]||[];h+=air.length?`<p><b>Aircraft</b>, for any group of its side: ${Object.entries(air.reduce((m,[x,c])=>(m[T[x][5][0]]=(m[T[x][5][0]]||0)+c,m),{})).map(([w,c])=>c+' × '+bgE(w)).join(', ')}.</p>`:'';return h}
+</script>

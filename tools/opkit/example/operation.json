@@ -1,0 +1,390 @@
+{
+ "id": "07_12_Example",
+ "chapter": "1943_07_Example",
+ "packs": "packs",
+ "base": "07_10_Prokhorovka_RUS",
+ "map": {
+  "polygon": "polygons\\Example\\Example.cfgpack",
+  "squares": [
+   10,
+   8
+  ],
+  "first_cell": [
+   1,
+   1
+  ],
+  "nodes_inner": "auto",
+  "lines": {
+   "road": [
+    [
+     [
+      0,
+      4200
+     ],
+     [
+      3500,
+      4100
+     ],
+     [
+      6200,
+      4500
+     ],
+     [
+      10240,
+      4300
+     ]
+    ],
+    [
+     [
+      5200,
+      0
+     ],
+     [
+      5100,
+      4300
+     ],
+     [
+      5600,
+      8192
+     ]
+    ]
+   ],
+   "rail": [
+    [
+     [
+      0,
+      6900
+     ],
+     [
+      10240,
+      7100
+     ]
+    ]
+   ],
+   "river": [
+    [
+     [
+      7300,
+      0
+     ],
+     [
+      7500,
+      3000
+     ],
+     [
+      7200,
+      6000
+     ],
+     [
+      7600,
+      8192
+     ]
+    ]
+   ],
+   "crossing": [
+    [
+     7300,
+     4430
+    ],
+    [
+     7400,
+     7040
+    ]
+   ],
+   "woods": [
+    [
+     [
+      1500,
+      1200
+     ],
+     [
+      3000,
+      1200
+     ],
+     [
+      3000,
+      2600
+     ],
+     [
+      1500,
+      2600
+     ]
+    ]
+   ]
+  },
+  "sw": [
+   51.0,
+   36.0
+  ]
+ },
+ "start": "1943-07-12 06:00",
+ "turns": 6,
+ "hours_per_turn": 4,
+ "weather": "clear",
+ "front": [
+  [
+   4600,
+   8192
+  ],
+  [
+   4500,
+   5000
+  ],
+  [
+   4300,
+   3000
+  ],
+  [
+   4700,
+   0
+  ]
+ ],
+ "german_ground": [
+  [
+   4600,
+   8192
+  ],
+  [
+   4500,
+   5000
+  ],
+  [
+   4300,
+   3000
+  ],
+  [
+   4700,
+   0
+  ],
+  [
+   0,
+   0
+  ],
+  [
+   0,
+   8192
+  ]
+ ],
+ "places": [
+  {
+   "name": [
+    "Westdorf",
+    "Вестдорф"
+   ],
+   "at": [
+    2500,
+    4150
+   ],
+   "kind": "village",
+   "value": 5
+  },
+  {
+   "name": [
+    "Ostdorf",
+    "Остдорф"
+   ],
+   "at": [
+    6200,
+    4500
+   ],
+   "kind": "village",
+   "value": 8,
+   "main": true
+  },
+  {
+   "name": [
+    "217.5",
+    "217.5"
+   ],
+   "at": [
+    5900,
+    2100
+   ],
+   "kind": "height",
+   "value": 4
+  }
+ ],
+ "formations": [
+  {
+   "id": "ra_29tc",
+   "side": "USSR",
+   "name": [
+    "29 TC",
+    "29 тк"
+   ],
+   "from": "07_10_Prokhorovka_RUS:p_ra_29tc",
+   "level": "division",
+   "hq": [
+    9000,
+    5200
+   ],
+   "hq_evidence": "E",
+   "size": "invented"
+  },
+  {
+   "id": "ra_31tbr",
+   "side": "USSR",
+   "name": [
+    "31 TBde",
+    "31 тбр"
+   ],
+   "parent": "ra_29tc",
+   "from": "07_10_Prokhorovka_RUS:p_ra_31tbr",
+   "arm": "tank",
+   "vehicles": {
+    "rn_rkka_t34_42": 24
+   },
+   "hq": [
+    7000,
+    5200
+   ],
+   "groups": [
+    {
+     "at": [
+      5300,
+      5000
+     ],
+     "evidence": "R"
+    },
+    {
+     "at": [
+      5300,
+      4300
+     ],
+     "evidence": "E"
+    }
+   ],
+   "hq_evidence": "E",
+   "size": "invented"
+  },
+  {
+   "id": "ra_53mrbr",
+   "side": "USSR",
+   "name": [
+    "53 MRBde",
+    "53 мсбр"
+   ],
+   "parent": "ra_29tc",
+   "from": "07_10_Prokhorovka_RUS:p_ra_53mrbr",
+   "hq": [
+    7000,
+    2200
+   ],
+   "groups": [
+    {
+     "at": [
+      5100,
+      2800
+     ],
+     "evidence": "E"
+    },
+    {
+     "at": [
+      10000,
+      2300
+     ],
+     "turn": 3,
+     "evidence": "E"
+    }
+   ],
+   "hq_evidence": "E",
+   "size": "invented"
+  },
+  {
+   "id": "we_17gr",
+   "side": "GER",
+   "name": [
+    "17 GR",
+    "17 гп"
+   ],
+   "from": "08_09_Okuniew_GER:p_we_213ir",
+   "hq": [
+    2000,
+    4300
+   ],
+   "groups": [
+    {
+     "at": [
+      4000,
+      4900
+     ],
+     "evidence": "V"
+    },
+    {
+     "at": [
+      3900,
+      3600
+     ],
+     "evidence": "V"
+    }
+   ],
+   "hq_evidence": "E",
+   "size": "invented",
+   "stand_in": "only a sample"
+  }
+ ],
+ "orders": {
+  "1": [
+   [
+    "attack",
+    "ra_31tbr",
+    2500,
+    4150
+   ]
+  ],
+  "3": [
+   [
+    "attack",
+    "ra_53mrbr",
+    3000,
+    2600
+   ]
+  ],
+  "4": [
+   [
+    "attack",
+    "we_17gr",
+    6200,
+    4500
+   ]
+  ]
+ },
+ "text": {
+  "title": [
+   "Example",
+   "Пример"
+  ],
+  "chapter": [
+   "Example",
+   "Пример"
+  ],
+  "forces": {
+   "USSR": [
+    "29 TC",
+    "29 тк"
+   ],
+   "GER": [
+    "17 GR",
+    "17 гп"
+   ]
+  },
+  "background": {
+   "USSR": [
+    "An invented battle that shows the file format.",
+    "Вымышленный бой."
+   ],
+   "GER": [
+    "An invented battle that shows the file format.",
+    "Вымышленный бой."
+   ]
+  },
+  "briefings": {
+   "1": {
+    "USSR": [
+     "The corps attacks at 08:30.",
+     "Корпус атакует в 8:30."
+    ]
+   }
+  }
+ }
+}
