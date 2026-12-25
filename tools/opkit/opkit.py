@@ -31,7 +31,9 @@ GER, USSR = fcc('GER'), fcc('USSR')            # side codes, also the owner code
 # what the game can measure (manual 2026-12, chapter 2): own strength, allies, enemy strength, key points at the end, held, captured, reserves
 GOALS = ('user_str', 'alied_str', 'enemy_str', 'pt_end', 'pt_hold', 'pt_capt', 'user_reserve', 'user_bgs2reserve')
 SIDES = {'GER': (GER, 'GER', 'GER'), 'USSR': (USSR, 'USSR', 'RUS')}   # node owner, side field, pack suffix
-ROAD, RAIL, NOWAY = 1, 2, 3
+# Kinds of link, read in the game's program (adv_opgame, 25 December 2026). Cost of a kilometre on the march: 1 without a road, less on a
+# road, least on a highway, 2 over hard ground; for supply 2, less, least, 4. The program leaves NOWAY out of every search.
+ROAD, HIGHWAY, HARD, NOWAY = 1, 2, 3, 4
 HAMLET, HEIGHT, WOODS, VILLAGE = 1, 2, 16, 32
 KINDS = {'hamlet': HAMLET, 'height': HEIGHT, 'village': VILLAGE}
 # which platoon may stand in which slot of a battle group (every slot of nine finished operations)
@@ -432,6 +434,11 @@ class Graph:
             for n in self.nodes:
                 if inside(poly, n['mx'], n['my']):
                     n['flags'] |= WOODS
+        for key in ('hamlet', 'height'):                           # marks only, without a name on the map: the node nearest the spot
+            for x, y in self.op.lines.get(key, []):
+                got = self.nearest(x, y, lambda n: True)
+                if got and got[0] <= SQ / 2:
+                    self.nodes[got[1]]['flags'] |= KINDS[key]
         for p in self.op.places:
             x, y = p['at']
             sq = self.by.get((int(x // SQ), int((self.op.H - y) // SQ)), ())
@@ -477,24 +484,33 @@ class Graph:
             i += step
 
     def _link_kinds(self):
-        for l in self.op.lines.get('rail', []):
-            self._trace(l, RAIL)
+        """road and highway: as traced. river: hard to cross except at a crossing. big_river: closed except at a crossing.
+        soft: areas of wet ground, hard to cross without a road unless frozen. A railway is drawn but is no road for the game."""
         for l in self.op.lines.get('road', []):
             self._trace(l, ROAD)
-        rivers = [(a, b) for l in self.op.lines.get('river', []) for a, b in zip(l, l[1:])]
+        for l in self.op.lines.get('highway', []):
+            self._trace(l, HIGHWAY)
+        rivers = [(a, b, kind) for key, kind in (('big_river', NOWAY), ('river', HARD))
+                  for l in self.op.lines.get(key, []) for a, b in zip(l, l[1:])]
+        soft = [] if self.op.frozen else [((min(q[0] for q in p), min(q[1] for q in p), max(q[0] for q in p), max(q[1] for q in p)), p)
+                                          for p in self.op.lines.get('soft', [])]
         cross = self.op.lines.get('crossing', [])
         for l in self.links:
             if l[3]:
                 continue
             a, b = ((self.nodes[k]['mx'], self.nodes[k]['my']) for k in l[:2])
             lo, hi = (min(a[0], b[0]), min(a[1], b[1])), (max(a[0], b[0]), max(a[1], b[1]))
-            for c, d in rivers:
+            for c, d, kind in rivers:
                 if max(c[0], d[0]) < lo[0] or min(c[0], d[0]) > hi[0] or max(c[1], d[1]) < lo[1] or min(c[1], d[1]) > hi[1]:
                     continue
                 if crosses(a, b, c, d):
                     if not any(seg_dist(q, a, b) < 300 for q in cross):
-                        l[3] = NOWAY
+                        l[3] = kind
                     break
+            if soft and not l[3]:
+                pts = [(a[0] + (b[0] - a[0]) * k / 10, a[1] + (b[1] - a[1]) * k / 10) for k in range(11)]
+                if sum(any(m[0] <= x <= m[2] and m[1] <= y <= m[3] and inside(p, x, y) for m, p in soft) for x, y in pts) >= 5:
+                    l[3] = HARD                                   # half the way or more through wet ground
 
     def front_nodes(self, side=None):
         out = set()
@@ -2395,7 +2411,7 @@ def check_op(op, g, jobs):
             note(f'{s_}: no background text')
     river = sum(math.dist(p, q) for l in op.lines.get('river', []) for p, q in zip(l, l[1:])) / 1000
     if river > 3 * (len(op.lines.get('crossing', [])) + 1):
-        note(f'{river:.0f} km of river with {len(op.lines.get("crossing", []))} crossings: units can pass only there, add missing bridges and fords')
+        note(f'{river:.0f} km of river with {len(op.lines.get("crossing", []))} crossings: everywhere else crossing takes twice as long and supply four times as much, add missing bridges and fords')
     if not op.lines.get('road'):
         note('no roads given: neighbours cannot join a battle along a road')
     return out
@@ -2434,7 +2450,7 @@ def preview(op, g, jobs, out, turn=1):
         d.text((M + (k + .5) * S, M / 2), str(k), font=small, fill='#666', anchor='mm')
     for k in range(op.rows):
         d.text((M / 2, M + (k + .5) * S), str(k), font=small, fill='#666', anchor='mm')
-    for key, c, w in (('river', '#7aa7d9', 4), ('rail', '#555', 2), ('road', '#b08a4a', 2)):
+    for key, c, w in (('big_river', '#7aa7d9', 8), ('river', '#7aa7d9', 4), ('rail', '#555', 2), ('road', '#b08a4a', 2), ('highway', '#8a4a1a', 4)):
         for l in op.lines.get(key, []):
             d.line([XY(*q) for q in l], fill=c, width=w)
     for n in g.nodes:
