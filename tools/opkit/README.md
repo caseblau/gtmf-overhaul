@@ -180,3 +180,19 @@ Each goal is `[value for full points (0 or 1), edge of the range (no points; a p
 ## Kind of a battle group
 
 The build sets the field `bg` of every battle group from what it holds and its sign, as the game's updated operations do: tanks `TNK` (German) or `TANK` (Soviet), guns `SUP`, assault guns `SUPM`, scouts `SCT`, infantry and engineers `UNI`. It is never kept from the template.
+
+## Kinds of line and of link (read in the game's program, 25 December 2026)
+
+A link between two places is 1 road, 2 highway (the fastest), 3 hard ground (march takes twice as long, supply four times as much) or 4 closed. Keys of the lines file:
+
+| key | what it does |
+|---|---|
+| `road` | a road link |
+| `highway` | a highway link |
+| `river` | hard ground to cross, except at a `crossing` |
+| `big_river` | closed, except at a `crossing` |
+| `soft` | areas of wet ground: hard without a road, unless frozen |
+| `rail` | drawn only; a railway is no road for the game |
+| `hamlet`, `height` | a mark on the nearest place, without a name on the map |
+
+Give as roads only the highways and one through road between neighbouring villages, never field tracks: the game's own operations have 0.17 to 1.38 km of road per square km, middle 0.86. `operation-kit/checks/links_against_game.py <name>=<pack path without _GER/_RUS.campack2>` compares roads, hard and closed links, marks and supply ways with 52 of the game's operations.
