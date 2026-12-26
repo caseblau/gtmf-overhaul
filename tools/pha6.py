@@ -5,14 +5,15 @@ def decode(path):
     assert magic==b'AZHP' and fcc==b'PHA6', (magic, fcc)
     fixed = np.array(struct.unpack_from('<4f', b, 0x30), np.float32)
     pal = np.array(struct.unpack_from('<252f', b, 0x40), np.float32).reshape(63,4)
-    pal = np.vstack([pal, fixed[None,:]])            # index 63 = the fixed quartet? (to verify)
+    pal = np.vstack([pal, fixed[None,:]])            # here: 0..62 = table from 0x40, 63 = the quartet at 0x30
     data = np.frombuffer(b, dtype='<u8', offset=0x40+1008)
     bw, bh = w//4, h//4
     assert data.size == bw*bh, (data.size, bw*bh)
     A = (data & 0xFFFF).astype(np.float32)
     B = ((data >> 16) & 0xFFFF).astype(np.int64)
     C = (data >> 32).astype(np.uint64)
-    palidx = (B >> 10).astype(np.int64); rng = (B & 0x3FF).astype(np.float32)
+    palidx = ((B >> 10).astype(np.int64) + 63) & 63;   # in the file curve 0 is the quartet at 0x30
+    rng = (B & 0x3FF).astype(np.float32)
     # 16 x 2-bit indices: row y (0..3) in byte y, sample x in bits 2x..2x+1
     out = np.empty((h, w), np.float32)
     A2 = A.reshape(bh, bw); R2 = rng.reshape(bh, bw); P2 = palidx.reshape(bh, bw)
@@ -61,7 +62,8 @@ def encode(arr, template_path, candidates=None):
         else:
             m = err < best_err
             best_err = np.where(m, err, best_err); best_p = np.where(m, p, best_p); best_idx = np.where(m[:,None], idx, best_idx)
-    B = (best_p.astype(np.uint64) << np.uint64(10)) | rng.astype(np.uint64)
+    file_p = (best_p + 1) & 63                                             # the game's table starts at 0x30, one before ours
+    B = (file_p.astype(np.uint64) << np.uint64(10)) | rng.astype(np.uint64)
     C = np.zeros(bh*bw, np.uint64)
     for k in range(16):
         y, x = divmod(k, 4)

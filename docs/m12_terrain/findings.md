@@ -39,7 +39,7 @@ size 0x40, u32 ×3 zero, then 4 floats `0.125 0.375 0.625 0.875` (fixed palette)
 samples, row-major (1024 blocks per row):
 ```
 u16 base          height of level 0 (16-bit units, 65535 = max_h 320 m → 4.88 mm)
-u16 pr            bits 15..10 palette index (0..62 table, 63 = fixed 0.125..0.875); bits 9..0 range (0..1023 units)
+u16 pr            bits 15..10 palette index (0 = the quartet at 0x30, 0.125..0.875; 1..63 = the table from 0x40); bits 9..0 range (0..1023 units)
 u32 idx           16 × 2-bit indices; byte y = sample row y (0..3), bits 2x..2x+1 = sample x
 height(x,y) = base + range * palette[pr>>10][idx]
 ```
