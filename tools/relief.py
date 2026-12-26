@@ -16,7 +16,9 @@ import numpy as np
 from scipy import ndimage as ndi
 import texsynth as TX
 
-OCTAVES = ((2.0, 0.214), (4.0, 0.027), (8.0, 0.057), (16.0, 0.145), (32.0, 0.099))   # (lattice m, amplitude m), fitted
+# 26 Dec 2026: no 2 m octave (was 0.214 m). It covered all land with the same soft 3 m humps, which no vanilla cell has; the grain
+# below 1 m and the furrows come from tools/game_look/game_relief.py, run on the finished cells
+OCTAVES = ((4.0, 0.027), (8.0, 0.057), (16.0, 0.145), (32.0, 0.099))   # (lattice m, amplitude m), fitted
 VILLAGE_GAIN = 1.3      # for the 8-32 m octaves inside the village cover / yards
 ROAD_GAIN = 0.5
 BUILDING_GAIN = 0.6
